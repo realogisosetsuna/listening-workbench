@@ -1,0 +1,32 @@
+{
+  "title": "片段听辨 · 音质与时间定位",
+  "description": "完整听完一段录音，勾选听到的特征。如果有值得复查的位置，请标出其中一处的起止时间。可重复播放。",
+  "steps": [
+    {
+      "listen": ["target"],
+      "fields": [
+        {
+          "id": "features",
+          "kind": "multiple_choice",
+          "label": "录音中有哪些可感知的声音特征？",
+          "options": ["持续音", "人声", "背景杂音", "明显停顿", "突发声", "其他声音"],
+          "min": 1,
+          "max": 6
+        },
+        {
+          "id": "region",
+          "kind": "interval",
+          "label": "最值得复查的片段",
+          "optional": true
+        },
+        {
+          "id": "reason",
+          "kind": "text",
+          "label": "请简述你听到的现象",
+          "limit": 500,
+          "optional": true
+        }
+      ]
+    }
+  ]
+}
