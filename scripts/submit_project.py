@@ -22,7 +22,7 @@ if not __package__:
 
 from core.contract import identifier
 from core.projects import SLUG, load_project, read_beneath
-from ops.intake import parts, reader, unique
+from ops.intake import IntakeError, parts, reader, unique
 
 
 class RequestError(ValueError):
@@ -97,6 +97,7 @@ def publish(inbox, request, service):
     require(len(raw) <= 8192, "申请过大，请缩短数据目录名称。")
     # Keep a single link even if interrupted immediately after RENAME_NOREPLACE.
     rename = ctypes.CDLL(None, use_errno=True).renameat2
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
     tmp = ".submit-" + secrets.token_hex(16)
     base = os.open(inbox, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -216,6 +217,8 @@ def main():
         submit(**vars(args))
     except RequestError as error:
         parser.exit(1, f"{error}\n")
+    except IntakeError:
+        parser.exit(1, "请核对交付目录的访问和默认 ACL、材料读取权限、相对路径及题单格式。\n")
     except subprocess.SubprocessError:
         parser.exit(1, "请检查 Git 仓库和当前提交。\n")
     except Exception:

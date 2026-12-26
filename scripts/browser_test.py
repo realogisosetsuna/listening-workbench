@@ -228,18 +228,94 @@ def checks(browser, base, codes):
     assert item["locked"]["features"] == ["持续音", "人声"]
     assert item["locked"]["region"] == {"track": item["tracks"][0]["id"], "start": 0.1, "end": 0.66}
 
+    # Keep a queued callback from the first real channel for a post-switch replay.
+    page.add_init_script("""if (window === top) {
+      const Channel = window.MessageChannel;
+      window.MessageChannel = class extends Channel {
+        constructor() { super(); window.firstPort ??= this.port1; }
+      };
+    }""")
     open_project("custom")
     frame = page.frame_locator("#project-fields iframe")
     button = frame.get_by_role("button", name="几步远")
     expect(button).to_be_disabled()
+    # Block the reserved test origin at the browser boundary even if the frame loses its CSP.
+    requests = []
+    page.route("https://probe.invalid/**", lambda route: requests.append(route.request.url) or route.abort())
+    assert button.evaluate("""async () => {
+      for (const read of [() => parent.document, () => parent.document.cookie, () => document.cookie]) {
+        try { read(); return false; } catch (e) { if (e.name !== 'SecurityError') return false; }
+      }
+      const image = new Image();
+      const blocked = new Promise(resolve => { image.onerror = () => resolve(true); image.onload = () => resolve(false); });
+      image.src = 'https://probe.invalid/pixel';
+      if (!await blocked) return false;
+      try { await fetch("https://probe.invalid/check", {mode: "no-cors"}); return false; }
+      catch (e) { return e.name === 'TypeError'; }
+    }""")
+    assert not requests
     play_all(page, 1)
     button.click()
-    assert button.evaluate("""() => {
-      try { return !window.parent.document; } catch (e) { return e.name === 'SecurityError'; }
-    }""")
+    items = base + "/api/projects/custom/items/"
+    other = page.request.get(items + "2").json()["tracks"][0]["id"]
+    assert page.request.get(items + "1/audio/" + other).status == 404
+    # Use the iframe's own resize message as a barrier on its MessagePort.
+    # Window messages have a separate queue so wait for their marker too.
+    page.evaluate("""() => window.addEventListener('message', e => {
+      if (e.data === 'probe-end') window.probeEnded = true;
+    })""")
+    button.evaluate(
+        """(_, other) => {
+      for (const type of ['draft', 'submit']) {
+        parent.postMessage({type, value: {distance: 5}}, '*');
+      }
+      parent.postMessage('probe-end', '*');
+      workbench.saveDraft({distance: 1, unknown: true});
+      workbench.submit({distance: 2, unknown: true});
+      workbench.play(other);
+      document.body.style.height = '377px';
+    }""",
+        other,
+    )
+    page.wait_for_function("window.probeEnded === true")
+    expect(page.locator("#project-fields iframe")).to_have_css("height", "387px")
+    expect(page.locator("#project-error")).to_be_hidden()
+    expect(page.locator("#project-tracks audio")).to_have_js_property("paused", True)
+    page.click("#project-save")
+    expect(page.locator("#project-status")).to_contain_text("同步")
+    saved = page.request.get(items + "1").json()
+    assert not saved["done"] and saved["draft"] == {"distance": 3}
+    button.evaluate("() => workbench.submit({distance: 3})")
+    expect(page.locator("#project-status")).to_contain_text("点击下方按钮")
+    assert not page.request.get(items + "1").json()["done"]
+    page.evaluate("() => { window.late = firstPort.onmessage; }")
     page.click("#project-next")
     expect(page.locator("#project-current")).to_have_text("第 2 / 3 题")
-    assert page.request.get(base + "/api/projects/custom/items/1").json()["locked"]["distance"] == 3
+    expect(button).to_be_disabled()
+    play_all(page, 1)
+    button.click()
+    page.evaluate(
+        """track => {
+      window.late({data: {type:'play', value:track}});
+      window.late({data: {type:'draft', value:{distance:5}}});
+      window.late({data: {type:'submit', value:{distance:4}}});
+    }""",
+        other,
+    )
+    expect(page.locator("#project-tracks audio")).to_have_js_property("paused", True)
+    page.click("#project-save")
+    expect(page.locator("#project-status")).to_contain_text("同步")
+    assert page.request.get(items + "1").json()["locked"]["distance"] == 3
+    second = page.request.get(items + "2").json()
+    assert second["draft"] == {"distance": 3} and not second["done"]
+    # The host's default-src 'self' also restricts frame navigation. Abort at
+    # the browser boundary even on regression. No request may reach the route.
+    page.evaluate("""() => document.addEventListener('securitypolicyviolation', event => {
+      if (event.effectiveDirective === 'frame-src') window.blockedFrame = true;
+    })""")
+    button.evaluate("() => { location.href = 'https://probe.invalid/navigate'; }")
+    page.wait_for_function("window.blockedFrame === true")
+    assert not requests
 
     dialect_checks(page, base)
     page.click("#logout")
@@ -248,6 +324,24 @@ def checks(browser, base, codes):
     open_project("single")
     expect(page.locator("#project-save")).to_be_hidden()
     expect(page.locator("[data-field=transcript]")).to_have_count(0)
+    open_project("custom")
+    expect(page.locator("#project-current")).to_have_text("第 1 / 3 题")
+    expect(page.locator("#project-fields iframe")).to_have_count(0)
+    expect(page.locator("#project-save")).to_be_hidden()
+    session = page.request.get(base + "/api/session").json()
+    item = page.request.get(items + "1").json()
+    denied = page.request.put(
+        items + "1",
+        headers={"X-Workbench-Session": session["client_session_token"]},
+        data=dict(
+            version=item["version"],
+            revision=item["revision"],
+            confirm=True,
+            heard=[item["tracks"][0]["id"]],
+            values={"distance": 4},
+        ),
+    )
+    assert denied.status == 403 and denied.json()["error"] == "read_only"
     open_project("dialect-chuanyu")
     page.locator("#project-stage > button").last.click()
     expect(page.locator("#project-current")).to_have_text("第 3 / 3 题")

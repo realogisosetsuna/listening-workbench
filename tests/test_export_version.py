@@ -4,6 +4,8 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
+import fcntl
 
 from core.projects import SCHEMA
 from ops.export_version import export
@@ -16,10 +18,17 @@ class HistoryTests(unittest.TestCase):
         root = vault / ("wbpack-" + "b" * 32)
         for p in [vault, root, state / "bindings"]:
             p.mkdir(mode=0o700)
+        old, new = "a" * 40, "b" * 40
+        for release in [old, new]:
+            (state / release).mkdir()
+        link = state / "current"
+        link.symlink_to(old)
+        health = self.enterContext(patch("ops.export_version.healthy"))
         for file, value in (
-            ("deploy", dict(state=str(state), publisher=True, runtime=str(state))),
+            ("deploy", dict(port=8080, state=str(state), publisher=True, runtime=str(state))),
             ("review", dict(publish=dict(vault=str(vault), projects={"speech": {}}))),
-            ("bindings/old", {"speech": dict(version="v1", root=str(root))}),
+            ("bindings/" + new, {"speech": dict(version="v2", root=str(vault / ("wbpack-" + "a" * 32)))}),
+            ("bindings/" + old, {"speech": dict(version="v1", root=str(root))}),
         ):
             (state / (file + ".json")).write_text(json.dumps(value))
         with closing(sqlite3.connect(state / "workbench.sqlite3")) as db:
@@ -32,13 +41,25 @@ class HistoryTests(unittest.TestCase):
                     (name, version),
                 )
             db.commit()
-            before = export(state, "speech", "v1")
+            with self.assertRaises(ValueError):
+                export(state, "speech", "v1")
+            health.assert_not_called()
             db.execute("""INSERT INTO project_answers VALUES ('speech','v1','two',1,'q','two','annotator',1,
                 '{"draft":{"pick":"a"}}','[{"id":"a","source":"y"}]',0,'later')""")
             db.commit()
+        link.unlink()
+        link.symlink_to(new)
+        with (state / "deploy.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with self.assertRaises(BlockingIOError):
+                export(state, "speech", "v1")
+        health.side_effect = RuntimeError
+        with self.assertRaises(RuntimeError):
+            export(state, "speech", "v1")
+        health.side_effect = None
         after = export(state, "speech", "v1")
         self.assertEqual(after.stat().st_mode & 0o777, 0o600)
-        self.assertEqual(len(json.loads(before.read_text())["answers"]), 1)
+        health.assert_called_with(8080, new, seconds=5)
         answers = json.loads(after.read_text())["answers"]
         self.assertEqual(
             [(a["done"], a["track_map"][0]["source"]) for a in answers], [(True, "x"), (False, "y")]

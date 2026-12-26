@@ -1,14 +1,11 @@
-"""Bound operator-owned staging copies. The caller holds the review lock."""
+"""Read-only inventory and size accounting. No automatic deletion."""
 
-import fcntl
 import json
 import math
 import os
 from pathlib import Path
 import re
-import shutil
 import stat
-import time
 
 from ops.intake import unique
 
@@ -123,23 +120,3 @@ def reserve(cfg, max_bytes):
             require(max_bytes <= LIMIT)
     except ERRORS:
         raise ValueError("Private staging quota or inventory check failed") from None
-
-
-def prune(cfg):
-    if not cfg.get("publish") or not shutil.rmtree.avoids_symlink_attacks:
-        return
-    try:
-        # Freeze the snapshot list while making deletion decisions. Never delay a release.
-        state = directory(cfg["state"])
-        with (state.parent / "deploy.lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            now = time.time()
-            due = [root for root, deadline in inventory(cfg) if now > deadline]
-            for root in due:
-                if PACK.fullmatch(root.name):
-                    require(stat.S_ISREG((root / "manifest.jsonl").lstat().st_mode))
-                size(root, root)
-            for root in due:
-                shutil.rmtree(root)
-    except ERRORS:
-        return
