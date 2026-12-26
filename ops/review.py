@@ -69,6 +69,15 @@ def current(repo, pr):
     return fresh
 
 
+def unambiguous(repo, pr):
+    """Commit statuses are shared by SHA. Authorize merges per PR, not via that status alone."""
+    # Small teams only. Fail closed when the entire set does not fit on one page.
+    opened = api(repo, "/pulls?state=open&base=main&per_page=100")
+    return len(opened) < 100 and [
+        item["number"] for item in opened if item["head"]["sha"] == pr["head"]["sha"]
+    ] == [pr["number"]]
+
+
 def read_patch(repo, number, base, head):
     with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
         gate.git("init", "--quiet", "--initial-branch=main")
@@ -168,6 +177,7 @@ def review(cfg, pr, path):
             inputs[lens] = json.dumps(report, ensure_ascii=False)
             save(path, record)
         current(repo, pr)
+        gate.need(unambiguous(repo, pr), "Ambiguous head before dispatch")
         api(repo, "/actions/workflows/review.yml/dispatches", "POST", {"ref": "main", "inputs": inputs})
         approved = all(r["decision"] == "pass" for r in record["reports"])
         record["stage"] = "pending-checks" if approved and project and cfg["auto_merge"] else "dispatched"
@@ -252,9 +262,11 @@ def try_merge(cfg, pr, path, record):
         record["stage"] = "expired"
         save(path, record)
         return
-    if not verified(repo, current(repo, pr)):
+    if not unambiguous(repo, pr) or not verified(repo, current(repo, pr)):
         return
     current(repo, pr)
+    if not unambiguous(repo, pr):
+        return
     # Require a protected, up-to-date base. GitHub also checks head at merge time.
     record["stage"] = "merge-requested"
     save(path, record)
@@ -266,7 +278,11 @@ def try_merge(cfg, pr, path, record):
 def run_once(cfg):
     repo = cfg["repo"]
     pending = []
-    for pr in api(repo, "/pulls?state=open&base=main&per_page=100"):
+    opened = api(repo, "/pulls?state=open&base=main&per_page=100")
+    gate.need(len(opened) < 100, "Too many open PRs for an unambiguous check")
+    for pr in opened:
+        if sum(other["head"]["sha"] == pr["head"]["sha"] for other in opened) != 1:
+            continue
         if pr["draft"] or not cfg["authors"].get(str(pr["user"]["id"])):
             continue
         number, base, head = pr["number"], pr["base"]["sha"], pr["head"]["sha"]

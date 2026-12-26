@@ -119,6 +119,27 @@ class LocalReviewTests(unittest.TestCase):
         self.assertIn("secondary", self.events[0][2]["inputs"])
         self.assertEqual(len(self.events), 1)
 
+    def test_duplicate_heads_block_review_and_merge_without_replacing_approval(self):
+        def duplicate(repo, path, method="GET", payload=None):
+            if path.startswith("/pulls?"):
+                return [PR, dict(PR, number=13, user={"id": 456})]
+            return self.reply(repo, path, method, payload)
+
+        self.api.side_effect = duplicate
+        review.run_once(self.cfg)
+        self.assertFalse(self.events)
+        self.assertFalse(self.state.exists())
+        self.api.side_effect = self.reply
+        review.run_once(self.cfg)
+        self.assertEqual([e[0] for e in self.events], ["POST"])
+        self.api.side_effect = duplicate
+        review.run_once(self.cfg)
+        review.try_merge(self.cfg, PR, self.state, json.loads(self.state.read_text()))
+        self.assertEqual([e[0] for e in self.events], ["POST"])
+        self.api.side_effect = self.reply
+        review.run_once(self.cfg)
+        self.assertEqual([e[0] for e in self.events], ["POST", "PUT"])
+
     def test_same_sha_on_other_pr_cannot_merge(self):
         def wrong_pr(repo, path, method="GET", payload=None):
             data = self.reply(repo, path, method, payload)

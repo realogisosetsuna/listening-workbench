@@ -175,21 +175,6 @@ def status(head, state, description):
     )
 
 
-def pending(event):
-    """Only a status reset. Do not read artifacts or any files from the PR."""
-    run = event["workflow_run"]
-    need(event["action"] == "requested" and run["event"] == "pull_request", "Unexpected request")
-    need(run["path"] == ".github/workflows/ci.yml", "Unknown workflow")
-    head = run["head_sha"]
-    need(SHA.fullmatch(head), "Invalid head")
-    latest = api(f"/commits/{head}/status?per_page=100")["statuses"]
-    current = next((s for s in latest if s["context"] == STATUS), None)
-    # A fast reviewer may already have published after this event was queued.
-    if current and current["created_at"] > run["created_at"]:
-        return
-    status(head, "pending", "Waiting for an authorized review of this PR")
-
-
 def mode_for(event_name, event, actor, owner, enabled):
     need(event_name == "workflow_dispatch", "Unsupported trigger")
     need(actor == owner, "Only the repository owner can dispatch a review")
@@ -231,9 +216,6 @@ def actions(command):
     repo, owner = env["GITHUB_REPOSITORY"], env["GITHUB_REPOSITORY_OWNER"]
     need(env["GITHUB_REF"] == "refs/heads/main", "Use the protected main branch")
     name = env["GITHUB_EVENT_NAME"]
-    if command == "pending":
-        need(name == "workflow_run", "Only the review reset workflow can mark pending")
-        return pending(event)
     mode = mode_for(name, event, env["GITHUB_ACTOR"], owner, env.get("ENABLED") == "true")
     args = event["inputs"]
     number, base, head = args["pr"], args["base"], args["head"]
@@ -264,7 +246,7 @@ def actions(command):
 if __name__ == "__main__":
     if len(sys.argv) == 6 and sys.argv[1] == "prompt":
         prompt(*sys.argv[2:])
-    elif len(sys.argv) == 2 and sys.argv[1] in ("plan", "finish", "pending"):
+    elif len(sys.argv) == 2 and sys.argv[1] in ("plan", "finish"):
         actions(sys.argv[1])
     else:
         sys.exit("Usage: python3 -I audit/gate.py prompt NUMBER BASE HEAD primary|secondary")
