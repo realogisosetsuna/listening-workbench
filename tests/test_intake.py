@@ -283,6 +283,38 @@ class IntakeTests(unittest.TestCase):
             inbox.chmod(0o700)
         self.assertEqual(intake.freeze(**(self.args | {"inbox": inbox}))["count"], 1)
 
+    def test_disappearing_request_is_an_integrity_failure(self):
+        initial = os.stat
+
+        def remove(name, *a, **kw):
+            if name == self.request.name:
+                self.request.unlink()
+            return initial(name, *a, **kw)
+
+        with patch.object(os, "stat", side_effect=remove):
+            with self.assertRaises(intake.IntakeError) as error:
+                intake.freeze(**self.args)
+        self.assertNotIsInstance(error.exception, intake.MissingRequest)
+        self.assertFalse(self.request.exists() or self.target.exists())
+
+    def test_outer_close_error_preserves_an_unconfirmed_copy(self):
+        close = os.close
+        synced = []
+
+        def finish(fd):
+            close(fd)
+            if fd in synced:
+                raise OSError("directory close failed")
+
+        with (
+            patch.object(intake, "sync_directory", side_effect=synced.append),
+            patch.object(os, "close", side_effect=finish),
+        ):
+            with self.assertRaises(intake.UnconfirmedCopy):
+                intake.freeze(**self.args)
+        self.assertEqual((self.target / "manifest.jsonl").read_bytes(), self.manifest.read_bytes())
+        self.rejected()
+
     def test_exact_request_and_quota(self):
         with self.assertRaises(intake.MissingRequest):
             intake.freeze(**(self.args | {"head": "c" * 40}))

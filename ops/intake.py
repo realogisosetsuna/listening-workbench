@@ -112,9 +112,14 @@ def stable(before, after):
     )
 
 
-def read(parent, name, uid, limit):
+def read(parent, name, uid, limit, *, application=False):
     require(parts(name) == [name])
-    handle = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
+    try:
+        handle = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
+    except FileNotFoundError:
+        if application:
+            raise MissingRequest("Private application pending") from None
+        raise
     try:
         initial = os.fstat(handle)
         if stat.S_ISLNK(initial.st_mode):
@@ -142,10 +147,7 @@ def unique(pairs):
 def request(fd, uid, project, pr, head):
     require(type(pr) is int and pr > 0 and re.fullmatch("[a-f0-9]{40}", head))
     require(re.fullmatch("[a-z0-9][a-z0-9_-]{0,79}", project))
-    try:
-        data = read(fd, f"PR-{pr}-{head}.json", uid, 8192)
-    except FileNotFoundError:
-        raise MissingRequest("Private application pending") from None
+    data = read(fd, f"PR-{pr}-{head}.json", uid, 8192, application=True)
     obj = json.loads(data.decode(), object_pairs_hook=unique)
     require(
         isinstance(obj, dict)
@@ -280,6 +282,7 @@ def capacity(parent, budget):
 
 def freeze(*, inbox, owner_uid, project, pr, head, destination, max_bytes):
     """Copy only referenced WAV files. No writable link to the sender survives."""
+    committed = False
     try:
         require(type(owner_uid) is int and owner_uid >= 0 and type(max_bytes) is int and max_bytes > 0)
         require(b"\x00" not in os.fsencode(destination))
@@ -314,6 +317,7 @@ def freeze(*, inbox, owner_uid, project, pr, head, destination, max_bytes):
                 # commit point. No post-commit cleanup or second rename is needed.
                 original = stage.lstat()
                 exclusive_move(stage, anchored)
+                committed = True
             except BaseException:
                 if stage.exists():
                     shutil.rmtree(stage)
@@ -343,6 +347,8 @@ def freeze(*, inbox, owner_uid, project, pr, head, destination, max_bytes):
         ZeroDivisionError,
         struct.error,
     ):
+        if committed:
+            raise UnconfirmedCopy("Unconfirmed private copy. Verify offline before retry.") from None
         raise IntakeError("Unreadable or malformed private application") from None
 
 
