@@ -9,6 +9,7 @@ from pathlib import Path
 import struct
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 import wave
 
@@ -88,6 +89,33 @@ class IntakeTests(unittest.TestCase):
         self.target.rmdir()
         with patch.object(intake.shutil, "rmtree", side_effect=AssertionError("post-commit cleanup")):
             self.assertEqual(intake.freeze(**self.args)["count"], 1)
+
+    def test_nonprivate_output_and_parent_exchange(self):
+        parent = self.target.parent / "out"
+        parent.mkdir(mode=0o700)
+        self.target = parent / "result"
+        self.args["destination"] = self.target
+        parent.chmod(0o770)
+        self.rejected()
+        parent.chmod(0o700)
+        real = intake.exclusive_move
+        old = parent.with_name("old")
+
+        def exchange(src, dst):
+            parent.rename(old)
+            parent.mkdir(mode=0o700)
+            (parent / src.name).mkdir()
+            (parent / src.name / "unrelated").write_text("other")
+            real(src, dst)
+
+        with (
+            patch.object(intake, "exclusive_move", side_effect=exchange),
+            self.assertRaises(intake.UnconfirmedCopy),
+        ):
+            intake.freeze(**self.args)
+        self.assertFalse(self.target.exists())
+        self.assertEqual(next(parent.glob("*/unrelated")).read_text(), "other")
+        self.assertEqual((old / "result/manifest.jsonl").read_bytes(), self.manifest.read_bytes())
 
     def test_metadata_capacity_required_before_any_outputs(self):
         for field in ("f_favail", "f_bavail"):
@@ -235,7 +263,7 @@ class IntakeTests(unittest.TestCase):
         service = os.getuid() + 10000
         for path in (inbox, self.request, self.root, self.audio, self.manifest, self.wav):
             acl(path, service)
-        with patch.object(os, "getuid", return_value=service):
+        with patch.object(intake, "os", SimpleNamespace(**(vars(os) | {"getuid": lambda: service}))):
             self.rejected()  # no default ACL for fresh requests
             acl(inbox, service, default=True)
             for users, group in [([service], 4), ([service + 1], 0), ([service, service + 1], 0)]:
