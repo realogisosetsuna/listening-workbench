@@ -25,7 +25,7 @@ git switch -c feat/my-listening upstream/main
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -r requirements-dev.txt
+python -m pip install -r requirements/dev.txt
 python -m playwright install --with-deps chromium
 cp -R evaluations/ab evaluations/my-listening
 python run.py --dev --project my-listening

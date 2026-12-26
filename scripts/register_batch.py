@@ -2,7 +2,7 @@
 """Register a frozen local batch for future tasks, without changing existing tasks.
 
 Example:
-  .venv/bin/python register_batch.py --region shanghai --catalog /path/catalog.jsonl --meta /path/catalog_meta.json
+  .venv/bin/python scripts/register_batch.py --region shanghai --catalog /path/catalog.jsonl --meta /path/catalog_meta.json
   Restart the workbench service after successful registration.
 Then create and publish a new task in the developer web interface.
 """
@@ -17,10 +17,15 @@ import math
 from pathlib import Path
 import re
 import shutil
+import sys
 import tempfile
+
+CODE = Path(__file__).resolve().parents[1]
+if not __package__:
+    sys.path.insert(0, str(CODE))
+
 from core.settings import roots_for
 
-CODE = Path(__file__).resolve().parent
 REGIONS = {"tianjin": "天津话", "shanghai": "上海话", "southwest": "川渝方言"}
 IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,100}\Z")
 HEX = re.compile(r"[0-9a-f]{64}\Z")
@@ -293,7 +298,7 @@ def register(region, catalog, meta_path, runtime):
                 "legacy_db_preserved": replacement.get("legacy_db_path") == current.get("legacy_db_path"),
                 "existing_tasks_modified": False,
                 "server_restart_required": True,
-                "next_step": ".venv/bin/python manage.py restart-server --region all; then publish a new task in the developer UI",
+                "next_step": "Restart the workbench service, then publish a new task in the developer UI.",
             }
         finally:
             if staged.exists():

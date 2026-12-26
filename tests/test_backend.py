@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 import wave
 from server import create_app, source_bvid, unpack
-from transcript_supplements import import_supplements
+from core.reviews.transcripts import import_supplements
 
 
 class WorkbenchTest(unittest.TestCase):

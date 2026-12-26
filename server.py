@@ -28,8 +28,8 @@ from flask import Flask, jsonify, request, send_file, session, g, has_request_co
 from flask.sessions import SecureCookieSessionInterface
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
-from transcript_supplements import import_supplements
-from review_tasks import select_reviews
+from core.reviews.transcripts import import_supplements
+from core.reviews.tasks import select_reviews
 from core.settings import roots_for
 from core.emotion import audio as emotion_audio
 from core.emotion import review as emotion
@@ -3152,7 +3152,7 @@ def create_app(
             db.execute("SELECT id FROM tasks LIMIT 1").fetchone()
         return jsonify(status="ok", release=os.environ.get("WORKBENCH_RELEASE", "local"))
 
-    import yield_review
+    from core.reviews import production as yield_review
 
     yield_review.install(
         app,

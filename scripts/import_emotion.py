@@ -14,13 +14,17 @@ import json
 import os
 import re
 import shutil
+import sys
 import tempfile
 import wave
 from collections import Counter
 from pathlib import Path
 from zipfile import ZipFile
 
-from register_batch import read_json, sha256, write_json
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from scripts.register_batch import read_json, sha256, write_json
 
 PREFIX = "emotion_listening/"
 TASKS = (

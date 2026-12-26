@@ -44,7 +44,7 @@ umask 077
 S="$HOME/.local/share/listening-workbench"
 mkdir -p "$S" "$S/ops" "$S/audit" "$S/releases" "$S/bindings" "$S/backups"
 python3 -m venv "$S/venv"
-"$S/venv/bin/python" -m pip install -r requirements.txt
+"$S/venv/bin/python" -m pip install -r requirements/base.txt
 cp ops/*.py "$S/ops/"
 cp audit/*.py audit/*.md audit/*.json "$S/audit/"
 mkdir -p "$HOME/.config/systemd/user"

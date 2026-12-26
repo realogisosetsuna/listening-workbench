@@ -3,10 +3,29 @@
 import hashlib
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 import wave
-from register_batch import register, LANGUAGE_MIX
+from scripts.register_batch import CODE, register, LANGUAGE_MIX
+
+
+class ToolPathsTest(unittest.TestCase):
+    def test_import_commands_from_outside_the_checkout(self):
+        root = Path(__file__).resolve().parents[1]
+
+        self.assertEqual(CODE, root)
+        with tempfile.TemporaryDirectory() as other:
+            for name in ("register_batch.py", "import_emotion.py"):
+                with self.subTest(name=name):
+                    subprocess.run(
+                        [sys.executable, "-I", str(root / "scripts" / name), "--help"],
+                        cwd=other,
+                        check=True,
+                        capture_output=True,
+                        timeout=15,
+                    )
 
 
 class RegisterBatchTest(unittest.TestCase):

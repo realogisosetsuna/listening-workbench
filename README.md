@@ -14,7 +14,7 @@ git clone https://github.com/realogisosetsuna/listening-workbench.git
 cd listening-workbench
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -r requirements.txt
+python -m pip install -r requirements/base.txt
 python run.py --dev
 ```
 
@@ -49,12 +49,12 @@ python run.py --dev --project my-listening
 
 1. 从最新 `main` 创建分支。外部同学先 fork，按 [贡献指南](CONTRIBUTING.md) 提交。可以让本地 Codex 先读 [AGENTS.md](AGENTS.md)。
 2. GitHub 在独立环境运行测试，受信任的审核程序使用主分支规则审核 PR。一个项目内的普通页面变更可由 Codex 审查后自动合并。公共接口等修改需额外复核。自动合并按授权名单启用。
-3. 部署节点只拉取通过检查的主分支。独立数据库和端口验证通过后切换，保留原答卷及可回退版本。新项目需先完成私有音频绑定。详情见 [运维文档](docs/deployment.md)。
+3. 部署节点只拉取通过检查的主分支。独立数据库和端口验证通过后切换，保留原答卷及可回退版本。新页面可以先合并，正式站只展示已经绑定数据且用户有权访问的项目。详情见 [运维文档](docs/deployment.md)。
 
 ## 运行检查
 
 ```bash
-python -m pip install -r requirements-dev.txt
+python -m pip install -r requirements/dev.txt
 python -m playwright install chromium
 python -m unittest discover -v
 python scripts/browser_test.py
@@ -63,16 +63,33 @@ python scripts/check_public.py
 
 浏览器测试自动启动本机临时端口。CI 还会通过 Node.js 检查脚本语法。`check_public.py` 检查 Git 暂存区，请在按路径暂存后再次运行。更多边界见 [安全说明](SECURITY.md)。
 
-## 代码地图
+## 仓库结构
 
-| 位置 | 职责 |
+新增实验从 [evaluations/](evaluations/) 开始。根目录保留两个启动入口。`python run.py --dev` 启动隔离演示，正式启动器通过 [server.py](server.py) 的 `create_app` 加载服务。
+
+| 位置 | 主要职责 |
 | --- | --- |
-| [server.py](server.py) · [static/](static/) | Flask 和 Waitress 入口，三类访问码、任务大厅、方言与情感评测 |
-| [core/](core/) | 项目绑定、盲测顺序、条件校验、沙箱、按版本保存与导出 |
-| [evaluations/](evaluations/) | 每个项目的公开任务定义和可选自定义作答区 |
-| [core/emotion/](core/emotion/) | 已有两阶段情感评测及原采样率播放 |
-| [run.py](run.py) · [scripts/](scripts/) · [tests/](tests/) | 本地演示、公开文件检查、浏览器和接口回归 |
-| [audit/](audit/) · [.github/workflows/](.github/workflows/) | Codex 审核规范与 GitHub 自动化 |
+| [evaluations/](evaluations/) | 每个项目一个目录，存放题型定义及可选自定义作答区 |
+| [static/](static/) | 工作台、播放器、评分控件和样式 |
+| [core/](core/) | 项目绑定、通用校验、盲测顺序、方言题型、按版本保存和导出 |
+| [core/emotion/](core/emotion/) | 两阶段情感评测、播放和数据升级 |
+| [core/reviews/](core/reviews/) | 复核任务、转写补充和地区生产报告 |
+| [scripts/](scripts/) | 导入、批次登记、离线计分、浏览器测试和公开文件检查 |
+| [tests/](tests/) | 接口、项目、审核和发布回归测试 |
+| [requirements/](requirements/) | `base.txt` 用于运行站点，`dev.txt` 同时安装开发与测试依赖 |
+| [audit/](audit/) · [.github/workflows/](.github/workflows/) | Codex 审核规范及 GitHub 自动化 |
 | [ops/](ops/) | 独立安装的审核、部署和服务启动程序 |
+| [docs/](docs/) | 接入、数据格式、审查、部署与计分说明 |
+
+### 更新旧命令
+
+从旧版拉取后，按上方命令选择运行或开发依赖。已有的 `python run.py --dev`、`python -m unittest discover -v` 及 `python scripts/browser_test.py` 命令保持可用。以下命令在仓库根目录运行，原有参数沿用。导入工具仅供获授权的维护者操作私有材料。
+
+| 用途 | 当前命令 |
+| --- | --- |
+| 登记方言批次 | `python scripts/register_batch.py --help` |
+| 导入情感评测 | `python scripts/import_emotion.py --help` |
+| 情感音频工具 | `python -m core.emotion.audio --help` |
+| 单独运行测试模块 | `python -m unittest tests.test_projects -v` |
 
 新项目音频支持单/双声道 16 位 PCM WAV。无前端构建步骤。已有方言与情感任务继续使用原有任务、计时、质检和导出协议，现有 `#task=` 链接保留。新项目使用 `#project=`，提供分步锁定、统计与 JSON 导出。

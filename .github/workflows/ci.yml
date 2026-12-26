@@ -37,7 +37,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends ffmpeg sox
-          python -m pip install -r requirements-dev.txt
+          python -m pip install -r requirements/dev.txt
           python -m playwright install --with-deps chromium
       - name: Check scripts
         run: |
