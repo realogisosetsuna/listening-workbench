@@ -120,6 +120,6 @@ gh workflow run review.yml --ref main -f mode=codex -f pr="$pr" -f base="$base" 
 
 ## 调整规范与排查
 
-- 演练本地策略可运行 `python3 -m unittest test_audit test_review -v`。测试使用合成 Git 提交及模拟 API，不触发真实合并和付费请求。
+- 演练本地策略可运行 `python3 -m unittest tests.test_audit tests.test_review -v`。测试使用合成 Git 提交及模拟 API，不触发真实合并和付费请求。
 - 审查重点见 [reviewer.md](../audit/reviewer.md)，程序规则见 [gate.py](../audit/gate.py)。评测类型发生变化时补充可复现测试。请勿把有权限的任务改成检出候选分支、安装其依赖或执行它的脚本。
 - 维护者可对照 [GitHub 分支保护说明](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches) 和 [GitHub Actions 安全指南](https://docs.github.com/en/actions/reference/security/secure-use) 核实仓库设置。复杂变更保留独立技术复核，数据授权和实验规则由对应负责人决定。
