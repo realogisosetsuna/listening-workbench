@@ -36,10 +36,10 @@ class RetentionTests(unittest.TestCase):
 
     def test_readonly_sizes_and_records(self):
         pack = self.pack(1)
-        self.assertEqual(r.size(pack, pack), 10)
+        self.assertEqual(r.size(self.vault, pack), 10)
         (pack / "audio/alias.wav").symlink_to(pack / "audio/q.wav")
         with self.assertRaises(ValueError):
-            r.size(pack, pack)
+            r.size(self.vault, pack)
         record = self.snap / "study.json"
         record.write_text("{}")
         record.chmod(0o600)
@@ -59,7 +59,7 @@ class RetentionTests(unittest.TestCase):
         alias = self.vault / ("wbpack-" + "b" * 32)
         alias.symlink_to(pack)
         with self.assertRaises((ValueError, OSError)):
-            r.size(alias, alias)
+            r.size(self.vault, alias)
         external = outside / "foreign.json"
         external.write_text("{}")
         external.chmod(0o600)
@@ -73,7 +73,7 @@ class RetentionTests(unittest.TestCase):
         original = os.open
         for obj, other, call in [
             (record, external, lambda: list(r.records(self.snap))),
-            (pack / "audio", outside, lambda: r.size(pack, pack)),
+            (pack / "audio", outside, lambda: r.size(self.vault, pack)),
         ]:
 
             def swap(name, *args, **kw):
@@ -85,3 +85,31 @@ class RetentionTests(unittest.TestCase):
             with patch.object(os, "open", side_effect=swap), self.assertRaises((ValueError, OSError)):
                 call()
             self.assertTrue(obj.is_symlink())
+
+    def test_changed_inventory_and_upper_bound(self):
+        record = self.snap / "one.json"
+        record.write_text("{}")
+        seq = r.records(self.snap)
+        next(seq)
+        (self.snap / "two.json").write_text("{}")
+        with self.assertRaises(ValueError):
+            list(seq)
+        with record.open("wb") as out:
+            out.truncate(r.MAX_RECORD + 1)
+        with self.assertRaises(ValueError):
+            list(r.records(self.snap))
+        pack = self.pack(2)
+        with self.assertRaises(ValueError):
+            r.size(self.snap, pack)
+        wav = pack / "audio/q.wav"
+        real = os.stat
+
+        def grow(name, *a, **kw):
+            info = real(name, *a, **kw)
+            if name == "q.wav":
+                with wav.open("ab") as f:
+                    f.write(b"x")
+            return info
+
+        with patch.object(os, "stat", side_effect=grow), self.assertRaises(ValueError):
+            r.size(self.vault, pack)
