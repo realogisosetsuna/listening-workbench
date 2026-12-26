@@ -249,16 +249,20 @@ def verified(repo, pr):
     results = api(repo, f"/commits/{head}/check-runs?check_name=workbench-ci&filter=all&per_page=100")
     if results.get("total_count", len(results["check_runs"])) != len(results["check_runs"]):
         return False
-    runs = results["check_runs"]
-    for run in sorted(runs, key=lambda r: r["id"], reverse=True):
+    # Every attempt for this PR must agree. IDs and response order are not clocks.
+    matched = False
+    for run in results["check_runs"]:
         if run["name"] != "workbench-ci" or run["app"]["slug"] != "github-actions" or run["head_sha"] != head:
             return False
         passed = run_result(
             repo, run.get("details_url"), "ci", "pull_request", base, head, head, pr["number"]
         )
-        if passed is not None:
-            return passed and run["conclusion"] == "success"
-    return False
+        if passed is None:
+            continue
+        if not passed or run["conclusion"] != "success":
+            return False
+        matched = True
+    return matched
 
 
 def try_merge(cfg, pr, path, record):

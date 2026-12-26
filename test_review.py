@@ -145,7 +145,7 @@ class LocalReviewTests(unittest.TestCase):
             [e[1] for e in self.events], ["/actions/workflows/review.yml/dispatches", "/pulls/12/merge"]
         )
 
-    def test_old_green_ci_does_not_override_failed_rerun(self):
+    def test_old_green_ci_does_not_override_failed_rerun_with_lower_id(self):
         def rerun(repo, path, method="GET", payload=None):
             if path == "/actions/runs/3":
                 return dict(self.reply(repo, "/actions/runs/2"), conclusion="failure")
@@ -154,7 +154,7 @@ class LocalReviewTests(unittest.TestCase):
                 run = data["check_runs"][0]
                 data["check_runs"].append(
                     dict(
-                        run, id=91, details_url=run["details_url"].replace("/2/", "/3/"), conclusion="failure"
+                        run, id=89, details_url=run["details_url"].replace("/2/", "/3/"), conclusion="failure"
                     )
                 )
             return data
