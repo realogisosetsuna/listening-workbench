@@ -114,19 +114,23 @@ def stable(before, after):
 
 def read(parent, name, uid, limit):
     require(parts(name) == [name])
-    initial = os.stat(name, dir_fd=parent, follow_symlinks=False)
-    if stat.S_ISLNK(initial.st_mode):
-        raise OSError(errno.ELOOP, "Symbolic link")
-    require(stat.S_ISREG(initial.st_mode) and initial.st_uid == uid)
-    with os.fdopen(os.open(name, FLAGS, dir_fd=parent), "rb") as source:
-        info = os.fstat(source.fileno())
-        require(stable(initial, info))
-        owner(source.fileno(), uid)
-        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and 0 < info.st_size <= limit)
-        data = source.read(info.st_size + 1)
-        require(len(data) == info.st_size and stable(info, os.fstat(source.fileno())))
-        require(stable(info, os.stat(name, dir_fd=parent, follow_symlinks=False)))
-        return data
+    handle = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
+    try:
+        initial = os.fstat(handle)
+        if stat.S_ISLNK(initial.st_mode):
+            raise OSError(errno.ELOOP, "Symbolic link")
+        require(stat.S_ISREG(initial.st_mode) and initial.st_uid == uid)
+        with os.fdopen(os.open(f"/proc/self/fd/{handle}", os.O_RDONLY | os.O_NONBLOCK), "rb") as source:
+            info = os.fstat(source.fileno())
+            require(stable(initial, info))
+            owner(source.fileno(), uid)
+            require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and 0 < info.st_size <= limit)
+            data = source.read(info.st_size + 1)
+            require(len(data) == info.st_size and stable(info, os.fstat(source.fileno())))
+            require(stable(info, os.stat(name, dir_fd=parent, follow_symlinks=False)))
+            return data
+    finally:
+        os.close(handle)
 
 
 def unique(pairs):
