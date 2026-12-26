@@ -86,6 +86,23 @@ class HistoryTests(unittest.TestCase):
             fcntl.flock(lock, fcntl.LOCK_EX)
             with self.assertRaises(BlockingIOError):
                 export(state, "speech", "v1")
+        lock_path = state / "deploy.lock"
+        lock_path.unlink()
+        other = state / "not-a-lock"
+        lock_path.symlink_to(other)
+        with self.assertRaises((ValueError, OSError)):
+            export(state, "speech", "v1")
+        self.assertFalse(other.exists())
+        lock_path.unlink()
+
+        def replace_lock(*a, **kw):
+            lock_path.rename(other)
+            lock_path.touch()
+
+        health.side_effect = replace_lock
+        with self.assertRaises(ValueError):
+            export(state, "speech", "v1")
+        self.assertFalse((state / "exports").exists())
         health.side_effect = RuntimeError
         with self.assertRaises(RuntimeError):
             export(state, "speech", "v1")

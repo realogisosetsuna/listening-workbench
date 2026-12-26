@@ -6,7 +6,6 @@ committed rows can be recovered. No HTTP route or collaborator grant is added.
 
 import argparse
 from contextlib import closing
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -19,27 +18,33 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from ops.deploy import healthy
-from ops.retention import directory, PACK, records, require
+from ops.retention import locked, directory, PACK, records, require
 
 
 def export(state, project, version):
     state = directory(state)
     require(re.fullmatch("[a-z0-9][a-z0-9_-]{0,79}", project))
     require(re.fullmatch("[A-Za-z0-9][A-Za-z0-9_.-]{0,99}", version))
-    config = json.loads((state / "deploy.json").read_text())
     # All deployments and rollbacks hold this lock through service restart.
     # Verify the listening worker agrees with the active binding before reading.
-    with (state / "deploy.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    lock_path = state / "deploy.lock"
+    with locked(lock_path) as fd:
+        config = json.loads((state / "deploy.json").read_text())
+
+        def verify():
+            require(os.path.samestat(os.fstat(fd), lock_path.lstat()) and os.fstat(fd).st_nlink == 1)
+            require((state / "current").resolve(strict=True).name == live)
+
         live = (state / "current").resolve(strict=True).name
         require(re.fullmatch("[0-9a-f]{40}", live))
         active = json.loads((state / "bindings" / (live + ".json")).read_text())
         require(active.get(project, {}).get("version") != version)
         healthy(config["port"], live, seconds=5)
-        return _write(state, config, project, version)
+        verify()
+        return _write(state, config, project, version, verify)
 
 
-def _write(state, config, project, version):
+def _write(state, config, project, version, verify):
     policy = json.loads((state / "review.json").read_text())["publish"]
     require(config["publisher"] is True and Path(config["state"]) == state)
     require(project in policy["projects"])
@@ -84,6 +89,7 @@ def _write(state, config, project, version):
                 stream.flush()
                 os.fsync(stream.fileno())
             path = dest / (Path(work).name + ".json")
+            verify()
             path.hardlink_to(tmp)
     return path
 

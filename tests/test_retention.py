@@ -1,5 +1,6 @@
 """Temporary private packs only, with synthetic records and snapshots."""
 
+from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import json
 import os
@@ -19,6 +20,12 @@ class RetentionTests(unittest.TestCase):
         self.state, self.snap, self.vault = [self.base / p for p in ("review-state", "bindings", "vault")]
         for path in self.state, self.snap, self.vault:
             path.mkdir(mode=0o700)
+        self.projects = self.base / "runtime/projects.json"
+        self.projects.parent.mkdir(mode=0o700)
+        self.projects.write_text("{}")
+        (self.base / "deploy.json").write_text(
+            json.dumps(dict(state=str(self.base), runtime=str(self.projects.parent)))
+        )
         self.cfg = dict(state=self.state, publish=dict(vault=str(self.vault)))
         self.now = time.time()
 
@@ -43,6 +50,91 @@ class RetentionTests(unittest.TestCase):
             record["created"] = self.now - days * r.DAY
         f.write_text(json.dumps(record))
         return self.age(f, days)
+
+    def submit(self):
+        with r.staging(self.cfg, 10) as path:
+            self.assertTrue(r.owned(path))
+            data = path / "data"
+            data.mkdir()
+            (data / "manifest.jsonl").write_bytes(b"{}")
+            (data / "q.wav").write_bytes(b"12345678")
+            self.assertFalse(r.owned(data))
+            before = data.stat()
+            pack = r.promote(path)
+            self.assertTrue(os.path.samestat(before, pack.stat()) and r.owned(pack))
+        self.assertFalse(path.exists())
+        return pack
+
+    def test_admission_lock_covers_copy_and_promotion(self):
+        with patch.object(r, "LIMIT", 15), ThreadPoolExecutor(1) as pool:
+            original = r.check_capacity
+
+            def during_admission(*args):
+                original(*args)
+                with self.assertRaises(BlockingIOError):
+                    pool.submit(self.submit).result(timeout=5)
+
+            with patch.object(r, "check_capacity", side_effect=during_admission):
+                pack = self.submit()
+            with self.assertRaises(ValueError):
+                self.submit()
+            self.assertEqual(list(self.vault.iterdir()), [pack])
+            self.age(pack, 2)
+            r.prune(self.cfg)
+            self.assertFalse(pack.exists())
+            self.submit()
+
+    def test_promotion_rejects_oversize_or_already_marked_data(self):
+        for extra in (False, True):
+            with r.staging(self.cfg, 1) as path:
+                child = path / "data"
+                child.mkdir()
+                (child / "manifest.jsonl").write_bytes(b"{}" if extra else b"0")
+                if not extra:
+                    r.claim(child)
+                with self.assertRaises(ValueError):
+                    r.promote(path)
+            self.assertEqual(list(self.vault.iterdir()), [])
+
+    def test_submitted_packages_age_only_after_review_plus_grace(self):
+        pending, rollback, unmarked = [self.age(self.submit(), 4) for _ in range(3)]
+        os.removexattr(unmarked, r.MARK)
+        self.record(1, pending, "pending-checks", days=0.75)
+        self.record(2, rollback, "expired")
+        (self.snap / "previous.json").write_text(json.dumps({"old": {"root": str(rollback)}}))
+        for offset in (0, 1, 2):
+            with patch.object(time, "time", return_value=self.now + offset * r.DAY):
+                r.prune(self.cfg)
+            self.assertEqual(pending.exists(), offset < 2)
+            self.assertTrue(rollback.exists() and unmarked.exists())
+
+    def test_unpublished_projects_and_uncertain_configuration(self):
+        pack = self.age(self.submit(), 4)
+        self.projects.write_text(json.dumps({"queued": {"root": str(pack)}}))
+        r.prune(self.cfg)
+        self.assertTrue((pack / "manifest.jsonl").is_file())
+        self.assertTrue((pack / "q.wav").is_file())
+        with self.assertRaises(ValueError):
+            r.check_capacity(self.cfg, r.LIMIT)
+        self.projects.unlink()
+        r.prune(self.cfg)
+        self.assertTrue(pack.exists())
+        with self.assertRaises(ValueError):
+            r.check_capacity(self.cfg, 1)
+        self.projects.write_text("{}")
+        r.prune(self.cfg)
+        self.assertFalse(pack.exists())
+
+    def test_private_projects_file_in_existing_runtime(self):
+        self.projects.parent.chmod(0o755)
+        self.submit()
+        with self.assertRaises(ValueError):
+            r.directory(self.projects.parent)
+        for folder, file in ((0o775, 0o600), (0o755, 0o640), (0o755, 0o400)):
+            self.projects.parent.chmod(folder)
+            self.projects.chmod(file)
+            with self.assertRaises(ValueError):
+                r.check_capacity(self.cfg, 1)
 
     def test_expired_refused_or_abandoned_packs_have_grace(self):
         old = [self.pack(i) for i in range(1, 5)]
@@ -131,9 +223,14 @@ class RetentionTests(unittest.TestCase):
         old.write_text(json.dumps(dict(json.loads(old.read_text()), merge_sha="c" * 40)))
         self.age(old, 4)
         record = self.record(3, orphan, "merge-requested")
-        record.write_text(json.dumps(dict(stage="merge-requested", data_mode="frozen")))
-        r.prune(self.cfg)
-        self.assertTrue(orphan.exists())
+        for stage in ("unknown", "merge-requested", "merge-in-flight", "pending-checks", "expired"):
+            record.write_text(json.dumps(dict(stage=stage, data_mode="frozen")))
+            r.prune(self.cfg)
+            self.assertTrue(orphan.exists())
+            with self.assertRaises(ValueError):
+                r.check_capacity(self.cfg, 1)
+        record.write_text(json.dumps(dict(stage="pending-checks", data_mode="frozen", waiting_for_pack=True)))
+        r.check_capacity(self.cfg, 1)
         record.write_text(json.dumps(dict(stage="merged", merge_sha="d" * 40)))
         r.prune(self.cfg)
         self.assertFalse(orphan.exists())
@@ -145,7 +242,7 @@ class RetentionTests(unittest.TestCase):
         original = r.size
 
         def inspect(vault, root):
-            for lock in (self.state / "lock", self.base / "deploy.lock"):
+            for lock in (self.state / "lock", self.base / "deploy.lock", self.base / "staging.lock"):
                 with lock.open("a") as other, self.assertRaises(BlockingIOError):
                     fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
             (self.snap / "old.json").write_text(json.dumps({"task": {"root": str(p)}}))

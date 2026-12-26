@@ -1,8 +1,10 @@
 from copy import deepcopy
 import json
 import unittest
+from pathlib import Path
+from ops import intake
 
-from core.private_steps import check_prompts
+from core.private_steps import check_prompts, load_submission
 from tests import test_projects as projects
 
 
@@ -24,6 +26,12 @@ class PrivatePrompts(unittest.TestCase):
             check_prompts(public, steps, fixture.tracks)
             rows.append(dict(id=f"q{i}", tracks=fixture.tracks, steps=steps))
         (fixture.data / "manifest.jsonl").write_text("\n".join(map(json.dumps, rows)))
+        self.assertEqual(len(load_submission(fixture.root, "compare", fixture.binding)["items"]), 2)
+        trusted = Path(__file__).resolve().parents[1]
+        self.assertEqual(
+            intake.validate(trusted, fixture.root, "compare", fixture.binding, 2),
+            load_submission(fixture.root, "compare", fixture.binding)["fingerprint"],
+        )
         fixture.app = fixture.start()
         user = fixture.login()
         for number in (1, 2):
@@ -53,3 +61,9 @@ class PrivatePrompts(unittest.TestCase):
                 altered[1]["fields"][0]["label"] = "替换全部文案"
             with self.assertRaises(ValueError):
                 check_prompts(public, altered, fixture.tracks)
+            rows[1]["steps"] = altered
+            (fixture.data / "manifest.jsonl").write_text("\n".join(map(json.dumps, rows)))
+            with self.assertRaises(ValueError):
+                load_submission(fixture.root, "compare", fixture.binding)
+            with self.assertRaises(ValueError):
+                intake.validate(trusted, fixture.root, "compare", fixture.binding, 2)
