@@ -160,11 +160,6 @@ def copy_set(fd, uid, target, obj, budget):
     digest = hashlib.sha256(data)
     available = budget - len(data)
     folders_used = set()
-    # The trusted caller serializes reservations. Budget for worst-case block
-    # rounding, directory metadata and a separate free-inode margin.
-    disk = os.statvfs(target)
-    require(disk.f_favail >= 24000)
-    require(disk.f_bavail * disk.f_frsize > budget + 48000 * max(4096, disk.f_frsize))
     count = references = playback_bytes = 0
     seen = {}
     for line in io.BytesIO(data):
@@ -207,6 +202,14 @@ def exclusive_move(source, destination):
     require(move(-100, os.fsencode(source), -100, os.fsencode(destination), 1) == 0)
 
 
+def capacity(parent, budget):
+    # The trusted caller serializes reservations. Budget for worst-case block
+    # rounding, directory metadata and a separate free-inode margin.
+    disk = os.statvfs(parent)
+    require(disk.f_favail >= 24000)
+    require(disk.f_bavail * disk.f_frsize > budget + 48000 * max(4096, disk.f_frsize))
+
+
 def freeze(*, inbox, owner_uid, project, pr, head, destination, max_bytes):
     """Copy only referenced WAV files. No writable link to the sender survives."""
     try:
@@ -215,6 +218,7 @@ def freeze(*, inbox, owner_uid, project, pr, head, destination, max_bytes):
         require(target.is_absolute() and not os.path.lexists(target))
         root = os.fspath(inbox)
         require(root.startswith("/"))
+        capacity(target.parent, max_bytes)
         stage = Path(tempfile.mkdtemp(dir=target.parent))
         try:
             with directory(None, parts(root[1:]), owner_uid) as base:
