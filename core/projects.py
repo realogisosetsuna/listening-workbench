@@ -150,8 +150,7 @@ def load_project(code, slug, binding):
     study = task.get("renderer") == "dialect"
     check(study == (slug in dialect.PROJECTS), "方言评测项目名与渲染方式不匹配")
     if study:
-        check(task.get("shuffle") is False, "请保留已分配的音轨顺序")
-        check(task["steps"] == dialect.steps_for(dialect.SINGLE), "方言听测默认题型不匹配")
+        task["steps"] = dialect.steps_for(dialect.SINGLE)
     components = read_components(code / "evaluations" / slug) if task.get("renderer") == "custom" else None
     items, ids = [], set()
     manifest = read_beneath(root, "manifest.jsonl", 64 * 1024 * 1024)

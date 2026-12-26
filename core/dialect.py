@@ -98,6 +98,21 @@ def prepare(item):
     check([(t["id"], t["role"]) for t in item["tracks"]] == layout, "方言音轨角色或顺序错误")
 
 
+def by_track(candidates, values):
+    """Express each comparison from the perspective of the actual anonymous track."""
+    result = {}
+    for key, side in zip(candidates, "AB", strict=True):
+        score = result[key] = {}
+        for field, value in values.items():
+            if field == "cmos_preference":
+                score[field] = -value if side == "A" else value
+            elif field == "error_comparison":
+                score[field] = value in ("both_have_error", side + "_has_error")
+            elif field in ("timbre_preference", "turing_guess"):
+                score[field] = 0 if value in ("tie", "indistinguishable") else (1 if value[0] == side else -1)
+    return result
+
+
 def save(steps, tracks, state, data):
     # Counts are reported by the browser, cumulative per item across reloads.
     payload = data.copy()
@@ -108,12 +123,18 @@ def save(steps, tracks, state, data):
         check(type(value) is int and previous <= value <= MAX_ITEM_MS, "题目计时无效")
         timing[key] = value
     check(timing["listen_ms"] <= timing["elapsed_ms"], "播放时长超出本题总时长")
+    candidates = [t["id"] for t in tracks if t["role"] == "candidate"]
+    if candidates:
+        check(payload.pop("candidate_ids", None) == candidates, "候选音轨或顺序不匹配")
     updated = advance(steps, tracks, state, payload)
+    check(not updated["heard"] or updated["heard"][0] == tracks[0]["id"], "请先听参考原声")
     # A completed track must account for at least its duration minus per-track
     # timer jitter. This checks consistency, not whether a person was listening.
     minimum = sum(max(1, round(t["duration"] * 1000) - 150) for t in tracks if t["id"] in updated["heard"])
     check(timing["listen_ms"] >= minimum, "已听记录与播放时长不符，请重新播放")
     values = payload["values"]
+    if candidates:
+        updated["by_track"] = by_track(candidates, values)
     if values.get("defect_tags"):
         check(
             any(values.get(key, 5) <= 3 for key in SCORES) or values.get("word_accuracy") in ERRORS,

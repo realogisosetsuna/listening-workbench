@@ -400,7 +400,7 @@ window.createProjects = function ({
           if (canEdit(row) && row.dirty && !player.ended) schedule(row, 50);
         });
       player.addEventListener('play', () => {
-        if (!live(row) || player.paused || state.busy || (row.clock && document.hidden))
+        if (!live(row) || player.paused || state.busy || track.blocked || (row.clock && document.hidden))
           return player.pause();
         pause(player);
         box.classList.add('playing');
@@ -435,6 +435,7 @@ window.createProjects = function ({
 
   function play(row, id) {
     if (!live(row) || state.busy) return;
+    if (row.tracks.find((t) => t.id === id)?.blocked) return;
     const player = row.players.get(id);
     if (!player?.src) return error('音频尚未就绪，请等待缓冲或重新加载。');
     pause(player);
@@ -458,6 +459,9 @@ window.createProjects = function ({
   function snapshot(row, confirm = false) {
     return {
       ...row.clock?.snapshot(),
+      ...(row.clock && row.tracks.length === 3
+        ? { candidate_ids: row.tracks.slice(1).map((t) => t.id) }
+        : {}),
       version: row.view.version,
       revision: row.view.revision,
       heard: [...row.heard],
@@ -519,8 +523,11 @@ window.createProjects = function ({
     );
     const useServer = button('采用服务器记录', () => discard(row));
     alert.replaceChildren('其他窗口已保存新内容。请核对记录后选择需要保留的版本。', compare, useServer);
-    // Do not union two independent listening histories into a single timed attempt.
-    const compatible = !row.clock || same([...remote.heard].sort(), [...saved.heard].sort());
+    // An answered local draft already includes every track. Keep its complete listening record.
+    const compatible =
+      !row.clock ||
+      remote.heard.every((id) => saved.heard.includes(id)) ||
+      saved.heard.every((id) => remote.heard.includes(id));
     if (compatible && remote.version === saved.version && !remote.done && remote.step_index === saved.step) {
       alert.append(
         button('用本次编辑覆盖草稿', () => {
@@ -932,6 +939,12 @@ window.createProjects = function ({
     const { view } = row;
     const missing = required(row).filter((t) => !row.heard.has(t.id));
     const allowed = !row.conflict && editable(row) && !missing.length;
+    if (row.clock) {
+      for (const track of row.tracks) {
+        track.blocked = editable(row) && track.role !== 'reference' && !row.heard.has(row.tracks[0].id);
+        track.refresh?.();
+      }
+    }
     $('heard').textContent = '已听 ' + row.heard.size + ' / ' + row.tracks.length;
     $('gate').textContent = !writable()
       ? '当前为试听模式，可自由播放和切换题目。'
@@ -1025,6 +1038,7 @@ window.createProjects = function ({
           readOnly: false,
           onChange(values) {
             if (!canEdit(row) || !ready(row)) return;
+            row.clock.start();
             row.draft = values;
             changed(row);
           },

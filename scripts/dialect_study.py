@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT))
 from core import dialect
 from core.contract import identifier, text
 from core.dialect import CODES, expected
+from scripts.score_dialect import SCORER
 from core.projects import MAX_AUDIO_BYTES, pcm, read_beneath
 
 
@@ -108,6 +109,7 @@ def import_questions(pkg, region, target=None):
         scorer_sha256=sha(read_beneath(pkg, "scripts/score_responses_reference.py", 1 << 20)),
         content_digest=sha(manifest),
     )
+    check(evidence["scorer_sha256"] == SCORER, "批次计分程序未经核准")
     # The manifest fixes question IDs, target text, templates and track positions.
     # Bind ordered WAV bytes too, so replacing files under unchanged names is detected.
     ordered = [[hashes[t["path"]] for t in item["tracks"]] for item in rows]
@@ -151,8 +153,16 @@ def submission(region, version, reviewer, rows, items, durations, hashes):
             dialect.steps_for(template),
             [dict(t, duration=durations[path]) for t, path in zip(tracks, paths, strict=True)],
             dict(index=0, heard=[], locked={}, draft={}),
-            dict(values=state["locked"], heard=state["heard"], confirm=True, **timings),
+            dict(
+                values=state["locked"],
+                heard=state["heard"],
+                confirm=True,
+                **timings,
+                **({"candidate_ids": [t["id"] for t in tracks[1:]]} if n > 70 else {}),
+            ),
         )
+        if n > 70:
+            check(state.get("by_track") == result["by_track"], "匿名音轨与作答方向不符")
         total += result["elapsed_ms"]
         values = result["locked"]
         if template == dialect.SINGLE:

@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import run
 from scripts import dialect_study as study
@@ -85,6 +86,8 @@ def submit_sample(app, codes, region, answer, version="demo-v1"):
             listen_ms=listen,
             elapsed_ms=max(listen + 2000, 9900),
         )
+        if n > 70:
+            data["candidate_ids"] = [t["id"] for t in item["tracks"][1:]]
         if not c.put(url, json=data).json.get("done"):
             raise AssertionError(f"Question {n} failed")
     return login("developer").get(base + "/export").json
@@ -109,6 +112,13 @@ class StudyTest(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.ready = self.root / "ready"
         sample_pack(self.root)
+        self.enterContext(patch.object(study, "SCORER", study.sha(b"# test input, not executed")))
+
+    def test_wrong_program_blocked_before_release(self):
+        (self.root / "scripts/score_responses_reference.py").write_text("changed")
+        with self.assertRaisesRegex(ValueError, "未经核准"):
+            study.prepare(self.root, self.ready)
+        self.assertFalse(self.ready.exists())
 
     def test_blind_import_rejects_swapped_pair_and_partial_output(self):
         manifest = self.root / "manifests/volunteer_blind/chuanyu_blind_questions.json"

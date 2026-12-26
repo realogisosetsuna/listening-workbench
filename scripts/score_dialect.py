@@ -7,7 +7,6 @@ import os
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tempfile
 
 SCORER = "7a6acbb3ae371afc2323aab3df1bc507848564d46336dcb8c51aeecadfe9fb86"
@@ -51,7 +50,27 @@ def score(pkg, source, report):
         # No shared imports, user site, deployment environment or shell. Never reopen the supplied script.
         subprocess.run(
             [
-                sys.executable,
+                "/usr/bin/bwrap",
+                "--unshare-all",
+                "--die-with-parent",
+                "--new-session",
+                "--cap-drop",
+                "ALL",
+                "--ro-bind",
+                "/usr",
+                "/usr",
+                "--ro-bind",
+                "/lib",
+                "/lib",
+                "--ro-bind",
+                "/lib64",
+                "/lib64",
+                "--bind",
+                str(root),
+                "/study",
+                "--chdir",
+                "/study",
+                "/usr/bin/python3",
                 "-I",
                 "-S",
                 "-B",

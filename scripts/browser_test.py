@@ -58,6 +58,7 @@ def dialect_checks(page, base):
     players = page.locator("#project-tracks audio")
     expect(players).to_have_count(2)
     expect(players.first).to_have_attribute("src", re.compile("^blob:"))
+    expect(page.locator(".study-transport button").last).to_be_disabled()
     # Seeking to the last part cannot satisfy the played-range check.
     players.first.evaluate("""async p => {
       if (!p.readyState) await new Promise(resolve => p.onloadedmetadata = resolve);
@@ -99,7 +100,9 @@ def dialect_checks(page, base):
     url = base + "/api/projects/dialect-shanghai/items/1"
     before = page.request.get(url).json()["listen_ms"]
     page.locator(".study-transport button").first.click()
-    expect(page.locator(".study-transport progress").first).to_have_attribute("value", re.compile(r"^0\.[1-9]"))
+    expect(page.locator(".study-transport progress").first).to_have_attribute(
+        "value", re.compile(r"^0\.[1-9]")
+    )
     players.first.evaluate("p => p.pause()")
     expect(page.locator("#project-status")).to_contain_text("草稿已保存")
     page.reload()

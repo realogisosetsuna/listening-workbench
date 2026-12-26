@@ -56,6 +56,7 @@ class DialectTests(unittest.TestCase):
             confirm=True,
             listen_ms=2600,
             elapsed_ms=9000,
+            **(dict(candidate_ids=heard[1:]) if len(heard) == 3 else {}),
         )
 
     def test_prerequisites_and_idempotent_enrollment(self):
@@ -110,6 +111,7 @@ class DialectTests(unittest.TestCase):
         url, data = self.snapshot(c, 1, values)
         self.assertEqual(c.put(url, json=data).status_code, 400)
         values["naturalness"] = 3
+        self.assertEqual(c.put(url, json=dict(data, heard=data["heard"][::-1])).status_code, 400)
         for listen_ms in (0, 750, 1199):
             self.assertEqual(c.put(url, json=dict(data, listen_ms=listen_ms)).status_code, 400)
         self.assertEqual(c.put(url, json=dict(data, heard=data["heard"][:1])).status_code, 400)
@@ -160,6 +162,11 @@ class DialectTests(unittest.TestCase):
             self.assertEqual([t["role"] for t in item["tracks"]], ["reference", "candidate", "candidate"])
             self.assertEqual(self.login().get(url).json["tracks"], item["tracks"])
             self.assertEqual(c.put(url, json=dict(answer, heard=answer["heard"][1:])).status_code, 400)
+            a, b = answer["candidate_ids"]
+            for ids in ([b, a], [a, a], None):
+                self.assertEqual(
+                    c.put(url, json=dict(answer, candidate_ids=ids, confirm=False)).status_code, 400
+                )
             if n == 3:
                 bad = dict(values, turing_guess="A_is_human")
                 self.assertEqual(c.put(url, json=dict(answer, values=bad)).status_code, 400)
@@ -172,6 +179,25 @@ class DialectTests(unittest.TestCase):
             self.assertEqual(row["native_proficiency"], self.form["native_proficiency"])
             self.assertTrue(row["headphones_confirmed"])
             self.assertEqual(row["state"]["locked"], values)
+            scores = row["state"]["by_track"]
+            if n == 2:
+                self.assertEqual(scores[a], dict(cmos_preference=2, turing_guess=-1, timbre_preference=1))
+                self.assertEqual(scores[b], dict(cmos_preference=-2, turing_guess=1, timbre_preference=-1))
+            else:
+                self.assertEqual(
+                    scores[a], dict(cmos_preference=-2, error_comparison=False, timbre_preference=0)
+                )
+                self.assertEqual(
+                    scores[b], dict(cmos_preference=2, error_comparison=True, timbre_preference=0)
+                )
+
+    def test_swapped_candidates_and_ties(self):
+        values = dict(turing_guess="indistinguishable", cmos_preference=0)
+        a, b = "left-id", "right-id"
+        self.assertEqual(dialect.by_track([a, b], values)[b], dict(turing_guess=0, cmos_preference=0))
+        before = dialect.by_track([a, b], dict(cmos_preference=1, error_comparison="A_has_error"))
+        after = dialect.by_track([b, a], dict(cmos_preference=-1, error_comparison="B_has_error"))
+        self.assertEqual(before, after)
 
     def test_manifest_cannot_reorder_or_override_the_paired_template(self):
         manifest = Path(self.binding["root"]) / "manifest.jsonl"
@@ -251,7 +277,7 @@ class DialectTests(unittest.TestCase):
         data = json.loads((server.CODE / "evaluations" / SLUG / "task.json").read_text())
         for slug, task in (
             ("other", data),
-            (SLUG, dict(data, renderer="standard")),
+            (SLUG, dict(data, renderer="standard", steps=dialect.steps_for(dialect.SINGLE))),
             (SLUG, dict(data, shuffle=True)),
         ):
             folder = self.root / "evaluations" / slug

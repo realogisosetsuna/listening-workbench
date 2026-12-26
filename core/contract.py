@@ -106,7 +106,10 @@ def validate_task(task):
     check(task.get("description", "") == "" or text(task["description"], 8000), "任务说明格式错误")
     check(type(task.get("shuffle", True)) is bool, "shuffle 必须是布尔值")
     check(task.get("renderer", "standard") in ("standard", "custom", "dialect"), "未知渲染方式")
-    validate_steps(task.get("steps"))
+    if task.get("renderer") == "dialect":
+        check("steps" not in task and task.get("shuffle") is False, "方言音轨顺序与题型须由系统固定")
+    else:
+        validate_steps(task.get("steps"))
 
 
 def valid_value(field, value, candidates, durations, draft):

@@ -198,7 +198,8 @@ window.createDialectStudy = function ({ el, button, writable, dev }) {
     let elapsed = row.view.elapsed_ms,
       listened = row.view.listen_ms;
     let last = performance.now(),
-      active = !document.hidden;
+      active = false;
+    let started = false;
     const options = { signal: row.abort.signal };
     function tick() {
       const now = performance.now();
@@ -209,11 +210,16 @@ window.createDialectStudy = function ({ el, button, writable, dev }) {
       'visibilitychange',
       () => {
         tick();
-        active = !document.hidden;
+        active = started && !document.hidden;
       },
       options
     );
     return {
+      start() {
+        tick();
+        started = true;
+        active = !document.hidden;
+      },
       add(ms) {
         tick();
         listened += ms;
@@ -238,6 +244,7 @@ window.createDialectStudy = function ({ el, button, writable, dev }) {
   function transport(row, track, player, box, toggle) {
     player.hidden = true;
     player.controls = false;
+    player.addEventListener('playing', () => row.clock.start());
     const controls = el('div', null, 'study-transport');
     const btn = button('▶ 播放', toggle);
     const progress = el('progress');
@@ -254,7 +261,7 @@ window.createDialectStudy = function ({ el, button, writable, dev }) {
       }
       previous = now;
       progress.value = now;
-      btn.disabled = !player.src;
+      btn.disabled = !player.src || track.blocked;
       btn.textContent = player.paused ? (player.ended ? '↻ 重听' : now ? '▶ 继续' : '▶ 播放') : 'Ⅱ 暂停';
       btn.setAttribute('aria-label', btn.textContent.slice(2) + track.label);
       time.textContent = now.toFixed(1) + ' / ' + track.duration.toFixed(1) + ' s';
@@ -277,6 +284,7 @@ window.createDialectStudy = function ({ el, button, writable, dev }) {
     });
     for (const event of ['loadstart', 'loadedmetadata', 'play', 'pause', 'ended', 'timeupdate'])
       player.addEventListener(event, update);
+    track.refresh = update;
     update();
   }
   return { choose, enroll, clear, question, completed, clock, transport };

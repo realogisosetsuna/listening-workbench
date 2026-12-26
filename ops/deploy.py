@@ -145,8 +145,9 @@ def snapshot(runtime, destination):
 
 def counts(db):
     tables = ["tasks", "reviews", "task_items", "assets"]
-    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_answers'").fetchone():
-        tables.append("project_answers")
+    for name in ("project_answers", "dialect_enrollment"):
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone():
+            tables.append(name)
     return {key: db.execute(f"SELECT count(*) FROM {key}").fetchone()[0] for key in tables}
 
 
@@ -212,6 +213,7 @@ def rehearse(config, cfg, release):
             try:
                 fetch = healthy(cfg["stage_port"], release.name, proc)
                 regions, projects, seen = set(), set(), set()
+                expected_enrollments = set()
                 rehearsal_id = "preflight-" + secrets.token_hex(8)
                 for code in credentials["codes"]:
                     info = fetch("/api/login", {"reviewer": rehearsal_id, "passcode": code["passcode"]})
@@ -220,6 +222,7 @@ def rehearse(config, cfg, release):
                     for project in fetch("/api/projects")["projects"]:
                         # This service runs only against the disposable database snapshot.
                         if project["renderer"] == "dialect" and info["role"] == "annotator":
+                            expected_enrollments.add(project["id"])
                             fetch(
                                 f"/api/projects/{project['id']}/enrollment",
                                 {
@@ -254,6 +257,11 @@ def rehearse(config, cfg, release):
                     )
                 with closing(sqlite3.connect(temp / "workbench.sqlite3")) as db:
                     after = counts(db)
+                require(
+                    after.get("dialect_enrollment", 0)
+                    == before.get("dialect_enrollment", 0) + len(expected_enrollments),
+                    "Enrollment mismatch",
+                )
                 require(all(after.get(k, -1) >= n for k, n in before.items()), "Data lost in rehearsal")
                 print("Staging passed", sorted(seen), sorted(regions), len(projects), after, flush=True)
             finally:

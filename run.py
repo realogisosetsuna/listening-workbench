@@ -142,8 +142,8 @@ def setup_demo(root, *, only=None, data=None):
         else:
             source = root / slug
             source.mkdir()
-            roles = {r for s in task["steps"] for r in s["listen"]}
-            kinds = {f["kind"] for s in task["steps"] for f in s["fields"]}
+            roles = {r for s in task.get("steps", []) for r in s["listen"]}
+            kinds = {f["kind"] for s in task.get("steps", []) for f in s["fields"]}
             if kinds & {"pick", "rank", "each_scale"}:
                 roles.add("candidate")
             layout = [r for r in ("target", "reference") if r in roles]
