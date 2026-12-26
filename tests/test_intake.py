@@ -1,5 +1,7 @@
 """Use a disposable, owner-only inbox and synthetic audio."""
 
+import fcntl
+import stat
 import hashlib
 import json
 import os
@@ -122,6 +124,23 @@ class IntakeTests(unittest.TestCase):
         self.rejected()
         self.bind()
         self.assertEqual(intake.freeze(**self.args)["count"], 1)
+
+    def test_original_descriptors_synced_before_commit(self):
+        real = os.fsync
+        writes = []
+
+        def sync(fd):
+            st = os.fstat(fd)
+            if stat.S_ISREG(st.st_mode):
+                self.assertEqual(fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE, os.O_WRONLY)
+                writes.append(st.st_size)
+                if len(writes) == 2:
+                    raise OSError("asynchronous write failure")
+            real(fd)
+
+        with patch.object(os, "fsync", side_effect=sync):
+            self.rejected()
+        self.assertEqual(writes, [self.manifest.stat().st_size, self.wav.stat().st_size])
 
     def test_sync_failure_before_and_after_the_move(self):
         with patch.object(os, "fsync", side_effect=OSError):

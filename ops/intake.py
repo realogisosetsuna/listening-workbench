@@ -185,9 +185,17 @@ def check_layout(data):
     raise IntakeError("Missing sound data")
 
 
+def write_copy(path, data):
+    with path.open("xb") as stream:
+        require(stream.write(data) == len(data))
+        stream.flush()
+        # Linux reports asynchronous write errors on the original description.
+        os.fsync(stream.fileno())
+
+
 def copy_set(fd, uid, target, obj, budget):
     data = read(fd, "manifest.jsonl", uid, min(LIMIT, budget))
-    (target / "manifest.jsonl").write_bytes(data)
+    write_copy(target / "manifest.jsonl", data)
     digest = hashlib.sha256(data)
     available = budget - len(data)
     folders_used, questions = set(), set()
@@ -225,8 +233,7 @@ def copy_set(fd, uid, target, obj, budget):
                     require(len(stream.readframes(n)) == 2 * n * channels)
                 output = target / path
                 output.parent.mkdir(parents=True, exist_ok=True)
-                with output.open("xb") as stream:
-                    stream.write(wav)
+                write_copy(output, wav)
                 available -= len(wav)
                 seen[path] = hashlib.sha256(wav).hexdigest(), len(wav)
             checksum, size = seen[path]
@@ -256,10 +263,7 @@ def sync_copy(root):
     def failed(exc):
         raise exc
 
-    for _, _, files, folder in os.fwalk(root, topdown=False, onerror=failed):
-        for name in files:
-            with os.fdopen(os.open(name, FLAGS, dir_fd=folder), "rb") as f:
-                os.fsync(f.fileno())
+    for _, _, _, folder in os.fwalk(root, topdown=False, onerror=failed):
         os.fsync(folder)
 
 
