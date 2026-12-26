@@ -43,6 +43,8 @@ jobs:
         run: |
           for file in static/*.js; do node --check "$file"; done
       - name: Run tests with temporary data
-        run: python -m unittest discover -v
+        run: |
+          test -f tests/__init__.py
+          python -m unittest discover -v
       - name: Test a fresh browser
         run: python scripts/browser_test.py
