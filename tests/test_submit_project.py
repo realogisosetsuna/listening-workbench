@@ -10,6 +10,7 @@ import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -68,29 +69,17 @@ class SubmitProjectTests(unittest.TestCase):
         self.manifest.chmod(0o600)
 
     def invoke(self, *, ok=False, inbox=None, data=None, version="v1", previous=None):
-        args = [
-            "submit_project",
-            "--pr",
-            "12",
-            "--project",
-            "demo",
-            "--inbox",
-            str(inbox or self.inbox),
-            "--data",
-            str(data or self.data),
-            "--version",
-            version,
-        ]
-        if previous is not None:
-            args.extend(["--replace-version", previous])
         captured = io.StringIO()
-        with patch.object(sys, "argv", args), redirect_stdout(captured), redirect_stderr(captured):
+        with redirect_stdout(captured), redirect_stderr(captured):
+
+            def offline():
+                cli.submit("demo", 12, inbox or self.inbox, data or self.data, version, previous)
+
             if ok:
-                cli.main()
+                offline()
             else:
-                with self.assertRaises(SystemExit) as failure:
-                    cli.main()
-                self.assertNotEqual(failure.exception.code, 0)
+                with self.assertRaises((ValueError, OSError, KeyError)):
+                    offline()
         self.assertNotIn(self.inbox.name, captured.getvalue())
         self.assertNotIn(self.data.name, captured.getvalue())
 
@@ -113,10 +102,54 @@ class SubmitProjectTests(unittest.TestCase):
         self.invoke(version="v2")
         self.assertEqual(json.loads(self.target.read_text()), expected)
 
+    def shared(self, uid):
+        for path in (self.inbox, self.data, self.manifest, self.wav):
+            acl(path, uid)
+        acl(self.inbox, uid, default=True)
+
+    def test_replaced_commit(self):
+        self.task.write_bytes(self.task.read_bytes() + b"\n")
+
+        def git(*args):
+            return (
+                subprocess.check_output(["git", "-c", "core.hooksPath=/dev/null", *args], cwd=self.code)
+                .decode()
+                .strip()
+            )
+
+        git("add", "evaluations")
+        alternate = git(
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit-tree",
+            git("write-tree"),
+            "-m",
+            "alternative",
+        )
+        git("replace", self.head, alternate)
+        self.assertEqual(git("status", "--porcelain"), "")
+        self.invoke()
+        self.assertFalse(self.target.exists())
+
     def test_hidden_entry_for_current_commit(self):
-        args = ["submit_project", "--pr", "12", "--project", "demo", "--version", "v1"]
+        service = os.getuid() + 10000
+        self.shared(service)
+        args = [
+            "submit_project",
+            "--service-user",
+            "operator",
+            "--pr",
+            "12",
+            "--project",
+            "demo",
+            "--version",
+            "v1",
+        ]
         with (
             patch.object(sys, "argv", args),
+            patch.object(cli.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=service)),
             patch.object(sys.stdin, "isatty", return_value=True),
             patch.object(cli.getpass, "getpass", side_effect=[str(self.inbox), str(self.data)]),
             redirect_stdout(io.StringIO()),
@@ -128,19 +161,33 @@ class SubmitProjectTests(unittest.TestCase):
 
     def test_named_reader_and_interruption_after_rename(self):
         service = os.getuid() + 10000
+        identity = self.enterContext(
+            patch.object(cli.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=service))
+        )
+
+        def shared():
+            cli.submit("demo", 12, self.inbox, self.data, "v1", service_user="operator")
+
         for path in (self.inbox, self.data, self.manifest, self.wav):
             acl(path, service)
-        self.invoke()  # no default ACL
+        with self.assertRaises(ValueError):
+            shared()
         acl(self.inbox, service, default=True)
         acl(self.wav, service + 1)
-        self.invoke()
-        self.assertFalse(self.target.exists())
+        with self.assertRaises(ValueError):
+            shared()
         acl(self.wav, service)
-        with patch.object(os, "fsync", side_effect=[None, OSError()]):
-            self.invoke()
+        identity.return_value.pw_uid = service + 1
+        with self.assertRaises(ValueError):
+            shared()
+        self.assertFalse(self.target.exists())
+        identity.return_value.pw_uid = service
+        with patch.object(os, "fsync", side_effect=[None, OSError()]), self.assertRaises(OSError):
+            shared()
         self.assertEqual(self.target.stat().st_nlink, 1)
         self.assertEqual(cli.reader(self.target, self.target.stat()), service)
-        self.invoke(ok=True)
+        with redirect_stdout(io.StringIO()):
+            shared()
 
     def test_group_readable_inbox_is_rejected(self):
         self.inbox.chmod(0o750)

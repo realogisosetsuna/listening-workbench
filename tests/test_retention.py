@@ -40,3 +40,27 @@ class RetentionTests(unittest.TestCase):
             record["created"] = self.now - days * r.DAY
         f.write_text(json.dumps(record))
         return self.age(f, days)
+
+    def test_unknown_and_in_flight_protect_files_before_any_cleanup(self):
+        for i, status in enumerate(
+            ["merged", "merge-requested", "unknown", "pending-checks", "merge-refused", "expired"], 1
+        ):
+            self.record(i, self.pack(i), status)
+        rollback = self.pack(7)
+        orphan = self.pack(8)
+        (self.snap / "old.json").write_text(json.dumps({"s": {"root": str(rollback)}}))
+        found = dict(r.inventory(self.cfg))
+        self.assertEqual({int(p.name.split("-")[1], 16) for p in found}, {2, 3, 4, 5, 6, 8})
+        self.assertEqual(
+            {int(p.name.split("-")[1], 16) for p, t in found.items() if t < self.now}, {4, 5, 6, 8}
+        )
+        r.reserve(self.cfg, r.LIMIT - 60)
+        with self.assertRaises(ValueError):
+            r.reserve(self.cfg, r.LIMIT - 59)
+        (orphan / "link").symlink_to(self.base)
+        with self.assertRaises(ValueError):
+            r.reserve(self.cfg, 1)
+        (orphan / "link").unlink()
+        (self.snap / "old.json").write_text("malformed")
+        with self.assertRaises(ValueError):
+            r.reserve(self.cfg, 1)

@@ -1,4 +1,12 @@
-"""Prepare a private request for the checked-out project. No network or Git writes."""
+"""Prepare a private request for the checked-out project. No network or Git writes.
+
+This offline client can only create an untrusted request. It cannot activate a
+study, approve a PR, change grants or provide the service with any credential.
+An independent operator installation is required to receive requests. It must
+obtain ownership from the host, recheck the exact Git commit and experiment
+rules against the reviewed code, freeze and validate data, and gate publication
+against current access and review decisions. Never deploy the source directory.
+"""
 
 import argparse
 import ctypes
@@ -10,6 +18,7 @@ import json
 import os
 from pathlib import Path
 import re
+import pwd
 import secrets
 import stat
 import subprocess
@@ -37,7 +46,10 @@ def require(ok, message):
 def checked_head(project):
     def git(*args):
         return subprocess.check_output(
-            ["git", "--no-optional-locks", *args], cwd=ROOT, stderr=subprocess.PIPE, timeout=30
+            ["git", "--no-replace-objects", "--no-optional-locks", *args],
+            cwd=ROOT,
+            stderr=subprocess.PIPE,
+            timeout=30,
         )
 
     head = git("rev-parse", "HEAD").decode().strip()
@@ -129,7 +141,7 @@ def publish(inbox, request, service):
         os.close(base)
 
 
-def submit(project, pr, inbox, data, version, replace_version=None):
+def submit(project, pr, inbox, data, version, replace_version=None, service_user=None):
     require(SLUG.fullmatch(project) and 0 < pr and identifier(version), "请核对项目名、PR 编号和版本。")
     if replace_version is not None:
         require(
@@ -144,7 +156,12 @@ def submit(project, pr, inbox, data, version, replace_version=None):
     )
     require(not any((p / ".git").exists() for p in inbox.parents), "请将私有目录放在仓库外。")
     parts(str(inbox)[1:])
-    service = private_path(inbox, directory=True)
+    # The operator supplies the expected service login separately. Never infer
+    # that identity from the ACL being checked. Owner-only directories are
+    # useful in isolated same-uid tests, but cannot serve as shared inboxes.
+    service = pwd.getpwnam(service_user).pw_uid if service_user else os.getuid()
+    require(not service_user or service not in (os.getuid(), 0), "服务账号须为单独的非特权用户。")
+    private_path(inbox, service, directory=True)
     folder = data.relative_to(inbox).as_posix()
     relative_path(inbox, folder, service)
     private_path(data / "manifest.jsonl", service)
@@ -198,6 +215,7 @@ class Parser(argparse.ArgumentParser):
 def main():
     parser = Parser(description="使用已推送的提交，在私有交付目录登记 PR 绑定申请。不会上传到 GitHub。")
     parser.add_argument("--project", required=True)
+    parser.add_argument("--service-user", required=True, help="站长通过可信渠道告知的服务账号")
     parser.add_argument("--pr", type=int, required=True)
     parser.add_argument("--inbox", type=Path, help="已授权交付目录的绝对路径")
     parser.add_argument("--data", type=Path, help="包含 manifest.jsonl 的子目录的绝对路径")
@@ -207,6 +225,7 @@ def main():
     )
     try:
         args = parser.parse_args()
+        require(args.service_user, "请指定服务账号。")
         if args.inbox is None and args.data is None:
             require(sys.stdin.isatty(), "请在交互终端运行，或在可信环境同时指定 --inbox 和 --data。")
             with warnings.catch_warnings():
