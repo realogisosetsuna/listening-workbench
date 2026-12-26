@@ -1,5 +1,7 @@
 # 接入一项听测实验
 
+第一次使用可先照着[一题三音轨的完整发布示例](publishing.md)验证，再查本页的字段和接口。
+
 同一仓库内，每个实验占一个 `evaluations/<slug>/` 目录。目录名决定链接 `/#project=<slug>` 和数据绑定。使用小写字母或数字开头，其余可包含小写字母、数字、短横线、下划线，总长最多 80 个字符。新接口与已有方言和情感任务共用登录会话，单独存储实验版本及回答。
 
 ## 1. 选择一个起点
@@ -60,7 +62,7 @@ python run.py --dev --project my-listening
 
 ## 3. 在私有目录准备音频
 
-每个数据目录包含一个 UTF-8 的 `manifest.jsonl`。每行一题，题号在项目版本内唯一。下例可配合上面的偏好比较任务。
+每个数据目录包含一个 UTF-8 的 `manifest.jsonl`。每行一题，题号在项目版本内唯一。下例配合第 2 节只听候选的 `winner` / `note` 定义。如果沿用第 1 节复制的原版 `ab`，每行还要有 `reference`，字段为 `pick` / `comment`，请使用[带参考音的题单](publishing.md)。
 
 ```jsonl
 {"id":"q1","tracks":[{"id":"m1","role":"candidate","path":"audio/u1-m1.wav"},{"id":"m2","role":"candidate","path":"audio/u1-m2.wav"}]}
@@ -80,7 +82,7 @@ python run.py --dev --project my-listening --data "$MY_DATASET"
 
 ## 4. 授权发布与版本
 
-仅服务器运行目录的 `projects.json` 决定启用哪些模块。下例路径和凭据 ID 均为占位示例，`codes` 填写 `credentials.json` 中的凭据 **ID**，不要填写访问码本身。
+服务器运行目录的 `projects.json` 决定待发布的项目。使用本仓库部署程序时，正式进程加载与当前部署 SHA 对应的私有绑定快照。请遵循[绑定时机与切换流程](deployment.md)，仅修改待发布文件不会立即改变正在运行的站点。下例路径和凭据 ID 均为占位示例，`codes` 填写 `credentials.json` 中的凭据 **ID**，不要填写访问码本身。
 
 ```json
 {
