@@ -105,10 +105,21 @@ class IntakeTests(unittest.TestCase):
             for default in (False, True):
                 acl(out, os.getuid() + 1000, default=default)
                 self.rejected(destination=out / "data")
+                from ops.retention import directory
+
+                out.chmod(0o700)
+                self.assertEqual(directory(out), out)
+                self.rejected(destination=out / "data")
                 os.removexattr(out, "system.posix_acl_default" if default else "system.posix_acl_access")
                 out.chmod(0o700)
             create.assert_not_called()
             self.assertEqual(list(out.iterdir()), [])
+
+    def test_embedded_nul_in_destination_never_reaches_native_api(self):
+        with patch.object(tempfile, "mkdtemp") as create:
+            self.rejected(destination=self.target.with_name("release\x00suffix"))
+            create.assert_not_called()
+        self.assertFalse(self.target.with_name("release").exists())
 
     def test_named_source_replacement_is_never_opened_for_io(self):
         original = os.open
@@ -176,7 +187,9 @@ class IntakeTests(unittest.TestCase):
         valid = self.wav.read_bytes()
         bad_bits = valid[:34] + struct.pack("<H", 12) + valid[36:]
         bad_chunk = valid[:12] + b"JUNK" + struct.pack("<I", 2**32 - 1) + valid[20:]
-        for bad in (valid[:-2], bad_bits, bad_chunk):
+        excessive = valid[:12] + (b"JUNK" + bytes(4)) * 1025 + valid[12:]
+        excessive = excessive[:4] + struct.pack("<I", len(excessive) - 8) + excessive[8:]
+        for bad in (valid[:-2], bad_bits, bad_chunk, excessive):
             self.wav.write_bytes(bad)
             self.bind()
             self.rejected()

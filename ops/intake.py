@@ -169,7 +169,8 @@ def check_layout(data):
     end = 8 + struct.unpack_from("<I", data, 4)[0]
     require(12 <= end <= len(data))
     offset, frame_size = 12, 0
-    while offset + 8 <= end:
+    for _ in range(1024):
+        require(offset + 8 <= end)
         name, length = struct.unpack_from("<4sI", data, offset)
         offset += 8
         require(offset + length <= end)
@@ -250,6 +251,8 @@ def copy_set(fd, uid, target, obj, budget):
 def exclusive_move(source, destination):
     # Linux renameat2(AT_FDCWD, ..., RENAME_NOREPLACE). Never fall back to
     # overwriting a competing directory if the filesystem lacks this call.
+    for path in (source, destination):
+        require(b"\x00" not in os.fsencode(path))
     move = ctypes.CDLL(None, use_errno=True).renameat2
     move.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
     require(move(-100, os.fsencode(source), -100, os.fsencode(destination), 1) == 0)
@@ -279,6 +282,7 @@ def freeze(*, inbox, owner_uid, project, pr, head, destination, max_bytes):
     """Copy only referenced WAV files. No writable link to the sender survives."""
     try:
         require(type(owner_uid) is int and owner_uid >= 0 and type(max_bytes) is int and max_bytes > 0)
+        require(b"\x00" not in os.fsencode(destination))
         target = Path(destination)
         require(target.is_absolute() and target.name not in ("", ".."))
         root = os.fspath(inbox)
@@ -287,7 +291,7 @@ def freeze(*, inbox, owner_uid, project, pr, head, destination, max_bytes):
         # root sticky directories), and non-private target parents.
         from ops.retention import opened
 
-        with opened(target.parent) as parent:
+        with opened(target.parent, receiving=True) as parent:
             pinned = Path(f"/proc/self/fd/{parent}")
             require(os.path.samestat(os.fstat(parent), pinned.stat()))
             anchored = pinned / target.name
@@ -316,7 +320,7 @@ def freeze(*, inbox, owner_uid, project, pr, head, destination, max_bytes):
                 raise
             try:
                 sync_directory(parent)
-                with opened(target.parent) as again:
+                with opened(target.parent, receiving=True) as again:
                     require(os.path.samestat(os.fstat(parent), os.fstat(again)))
                     require(
                         os.path.samestat(original, os.stat(target.name, dir_fd=again, follow_symlinks=False))
