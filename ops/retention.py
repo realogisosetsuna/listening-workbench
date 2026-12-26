@@ -1,17 +1,10 @@
-"""Guard private copies. Only the active staging operation removes its own
-scratch directory. Frozen packages are never retired by this module.
-The staging lock serializes all admissions and promotions. A newly published
-snapshot only changes a pack from charged to retained, never the reverse.
-"""
+"""Read-only inventory and size accounting. No automatic deletion."""
 
-from contextlib import contextmanager
-import fcntl
 import json
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import re
-import secrets
-import shutil
 import stat
 
 from ops.intake import unique, stable, TRAVERSE, FLAGS
@@ -30,7 +23,7 @@ def require(valid):
 
 
 @contextmanager
-def opened(path, *, runtime=False):
+def opened(path):
     p = Path(path)
     require(p.anchor == "/" and ".." not in p.parts and p.name)
     fd = os.open("/", TRAVERSE)
@@ -43,7 +36,7 @@ def opened(path, *, runtime=False):
             st = os.fstat(fd)
             require(stat.S_ISDIR(st.st_mode) and st.st_uid in (0, os.getuid()))
             require(not st.st_mode & 0o022 or (st.st_uid == 0 and st.st_mode & stat.S_ISVTX))
-        require(st.st_uid == os.getuid() and not st.st_mode & (0o022 if runtime else 0o077))
+        require(st.st_uid == os.getuid() and not st.st_mode & 0o077)
         yield fd
     finally:
         os.close(fd)
@@ -59,32 +52,6 @@ def directory(path):
 MAX_RECORD = 8 << 20
 
 
-def _record(fd, name):
-    st = os.stat(name, dir_fd=fd, follow_symlinks=False)
-    require(stat.S_ISREG(st.st_mode) and st.st_nlink == 1)
-    with os.fdopen(os.open(name, FLAGS, dir_fd=fd), "rb") as stream:
-        before = os.fstat(stream.fileno())
-        require(stable(st, before) and before.st_uid == os.getuid() and not before.st_mode & 0o077)
-        require(0 < before.st_size <= MAX_RECORD)
-        content = stream.read(before.st_size + 1)
-        require(len(content) == before.st_size)
-        value = json.loads(content, object_pairs_hook=unique)
-        require(isinstance(value, dict) and stable(st, os.fstat(stream.fileno())))
-        require(stable(st, os.stat(name, dir_fd=fd, follow_symlinks=False)))
-    return st, value
-
-
-def config(path):
-    # Existing runtime directories can be 0755. Only this named private file
-    # is read there. Deployment state and staging directories remain private.
-    projects = path.name == "projects.json"
-    with opened(path.parent, runtime=projects) as fd:
-        st, value = _record(fd, path.name)
-        require(not projects or stat.S_IMODE(st.st_mode) == 0o600)
-        require(os.path.samestat(os.fstat(fd), path.parent.lstat()) and stable(st, path.lstat()))
-        return value
-
-
 def records(path):
     """Callers serialize writers. Check for unexpected changes during enumeration."""
     with opened(path) as fd:
@@ -94,43 +61,23 @@ def records(path):
         for name in os.listdir(fd):
             if not name.endswith(".json"):
                 continue
-            st, value = _record(fd, name)
+            st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            require(stat.S_ISREG(st.st_mode) and st.st_nlink == 1)
+            with os.fdopen(os.open(name, FLAGS, dir_fd=fd), "rb") as stream:
+                before = os.fstat(stream.fileno())
+                require(stable(st, before) and before.st_uid == os.getuid() and not before.st_mode & 0o077)
+                require(0 < before.st_size <= MAX_RECORD)
+                content = stream.read(before.st_size + 1)
+                require(len(content) == before.st_size)
+                value = json.loads(content, object_pairs_hook=unique)
+                require(isinstance(value, dict) and stable(st, os.fstat(stream.fileno())))
+                require(stable(st, os.stat(name, dir_fd=fd, follow_symlinks=False)))
             files[name] = st
             yield name, st.st_mtime, value
         require(set(files) == {n for n in os.listdir(fd) if n.endswith(".json")})
         for name, st in files.items():
             require(stable(st, os.stat(name, dir_fd=fd, follow_symlinks=False)))
         require(stable(directory_before, os.fstat(fd)) and stable(directory_before, Path(path).lstat()))
-
-
-def inventory(cfg):
-    """Charge every temp and pack until a release snapshot retains that pack.
-
-    Never infer release or eligibility for cleanup from an age, a successful
-    PR, or a missing review. Operator-controlled bindings are append-only.
-    """
-    state = directory(cfg["state"])
-    vault = directory(cfg["publish"]["vault"])
-    final = set()
-    settings = config(state.parent / "deploy.json")
-    require(settings["state"] == str(state.parent))
-    pending = config(Path(settings["runtime"]) / "projects.json")
-    for spec in pending.values():
-        path = Path(spec["root"])
-        require(path.is_absolute() and not vault.is_relative_to(path.resolve()))
-    for filename, _, snapshot in records(state.parent / "bindings"):
-        for spec in snapshot.values():
-            path = Path(spec["root"])
-            require(path.is_absolute() and not vault.is_relative_to(path.resolve()))
-            if path.resolve().is_relative_to(vault):
-                require(path.parent == vault and PACK.fullmatch(path.name))
-                require(re.fullmatch(r"[a-f0-9]{40}\.json", filename) and path == path.resolve())
-                final.add(directory(path))
-    for root in vault.iterdir():
-        require(PACK.fullmatch(root.name) or TEMP.fullmatch(root.name))
-        directory(root)
-        if root not in final:
-            yield root
 
 
 def size(vault, root):
@@ -175,107 +122,3 @@ def _size(fd, device, temporary, top):
             require(stable(st, os.stat(name, dir_fd=fd, follow_symlinks=False)))
     require(stable(before, os.fstat(fd)))
     return total, entries
-
-
-def check_capacity(cfg, max_bytes):
-    """Read-only estimate. No reservations. Any writer must lock across checks and writes."""
-    try:
-        require(type(max_bytes) is int and 0 < max_bytes <= LIMIT)
-        for root in inventory(cfg):
-            max_bytes += size(directory(cfg["publish"]["vault"]), root)
-            require(max_bytes <= LIMIT)
-    except ERRORS:
-        raise ValueError("Private staging quota or inventory check failed") from None
-
-
-MARK = "user.listening_workbench"
-
-
-def marker(root, name=None):
-    st = root.lstat()
-    return f"{st.st_dev}:{st.st_ino}:{name or root.name}".encode("ascii")
-
-
-def claim(root):
-    # Set only on a just-created, operator-owned directory. A matching name
-    # alone must never grant us permission to remove someone else's files.
-    directory(root)
-    os.setxattr(root, MARK, marker(root), os.XATTR_CREATE, follow_symlinks=False)
-
-
-def owned(root):
-    try:
-        return os.getxattr(root, MARK, follow_symlinks=False) == marker(root)
-    except OSError:
-        return False
-
-
-@contextmanager
-def locked(path):
-    with opened(path.parent) as parent:
-        fd = os.open(path.name, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=parent)
-        try:
-            st = os.fstat(fd)
-            require(stat.S_ISREG(st.st_mode) and st.st_nlink == 1)
-            require(st.st_uid == os.getuid() and not st.st_mode & 0o077)
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            require(os.path.samestat(st, path.lstat()))
-            yield fd
-        finally:
-            os.close(fd)
-
-
-RESERVED = MARK + ".reservation"
-
-
-@contextmanager
-def staging(cfg, max_bytes):
-    """Hold admission from the capacity check through the final rename and cleanup."""
-    state = directory(cfg["state"])
-    lock = state.parent / "staging.lock"
-    with locked(lock) as fd:
-
-        def verify_lock():
-            st = os.fstat(fd)
-            require(st.st_nlink == 1 and os.path.samestat(st, lock.lstat()))
-
-        check_capacity(cfg, max_bytes)
-        vault = directory(cfg["publish"]["vault"])
-        path = vault / ("wbtemp-" + secrets.token_hex(16))
-        path.mkdir(mode=0o700)
-        before = path.lstat()
-        try:
-            claim(path)
-            os.setxattr(path, RESERVED, str(max_bytes).encode(), os.XATTR_CREATE, follow_symlinks=False)
-            yield path, verify_lock
-        finally:
-            require(os.path.samestat(before, path.lstat()))
-            shutil.rmtree(path)
-
-
-def finish_copy(path, verify_lock):
-    """Finalize storage only. A pack name confers no right to serve any data."""
-    path = directory(path)
-    require(TEMP.fullmatch(path.name) and owned(path))
-    budget = int(os.getxattr(path, RESERVED, follow_symlinks=False))
-    require(set(os.listdir(path)) == {"data"} and size(path.parent, path) <= budget)
-    source = directory(path / "data")
-    require(MARK not in os.listxattr(source) and stat.S_ISREG((source / "manifest.jsonl").lstat().st_mode))
-    before = source.lstat()
-    destination = path.parent / ("wbpack-" + secrets.token_hex(16))
-    require(not os.path.lexists(destination))
-    # Commit the final name and inode to the data child before making that
-    # name visible. A crash on either side leaves an identifiable copy.
-    os.setxattr(source, MARK, marker(source, destination.name), os.XATTR_CREATE, follow_symlinks=False)
-    os.removexattr(path, RESERVED, follow_symlinks=False)
-    verify_lock()
-    source.rename(destination)
-    try:
-        verify_lock()
-        require(os.path.samestat(before, destination.lstat()) and size(path.parent, destination) <= budget)
-        require(owned(destination))
-        return destination
-    except BaseException:
-        if os.path.samestat(before, destination.lstat()) and not os.path.lexists(source):
-            destination.rename(source)
-        raise

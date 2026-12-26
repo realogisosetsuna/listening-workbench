@@ -136,8 +136,7 @@ def load_project(code, slug, binding):
     check(SLUG.fullmatch(slug), "项目名无效")
     check(
         isinstance(binding, dict)
-        and binding.keys()
-        <= {"root", "version", "codes", "listener_visible", "roles", "expected_fingerprint", "receipt"}
+        and binding.keys() <= {"root", "version", "codes", "listener_visible"}
         and identifier(binding.get("version"))
         and strings(binding.get("codes"))
         and binding["codes"]
@@ -149,14 +148,6 @@ def load_project(code, slug, binding):
         isinstance(binding.get("root"), str) and Path(binding["root"]).is_absolute(),
         "请提供数据目录的绝对路径",
     )
-    if "roles" in binding:
-        roles = binding["roles"]
-        check(
-            isinstance(roles, dict)
-            and roles.keys() == set(binding["codes"])
-            and all(r in ("developer", "annotator", "listener") for r in roles.values()),
-            "项目角色授权不完整",
-        )
     root = Path(binding["root"]).resolve(strict=True)
     task = json.loads(read_beneath(code, f"evaluations/{slug}/task.json", 512 * 1024))
     validate_task(task)
@@ -196,8 +187,6 @@ def load_project(code, slug, binding):
                 release_digest=release["digest"], content_digest=hashlib.sha256(manifest).hexdigest()
             )
     fingerprint_parts = [task, items, components]
-    if "receipt" in binding:
-        fingerprint_parts.append(hashlib.sha256(manifest).hexdigest())
     if identity:
         fingerprint_parts.append(identity)
         for name in ("dialect.js", "dialect-fields.js"):
@@ -205,8 +194,6 @@ def load_project(code, slug, binding):
                 hashlib.sha256(read_beneath(code, "static/" + name, 512 << 10)).hexdigest()
             )
     fingerprint = hashlib.sha256(encode(fingerprint_parts).encode()).hexdigest()
-    # Check these exact in-memory items before init_projects opens the database.
-    check(binding.get("expected_fingerprint", fingerprint) == fingerprint, f"{slug} 内容与审核记录不一致")
     return {
         "identity": identity,
         "id": slug,
@@ -216,7 +203,6 @@ def load_project(code, slug, binding):
         "root": root,
         "items": items,
         "codes": binding["codes"],
-        "roles": binding.get("roles"),
         "listener_visible": binding.get("listener_visible", False),
         "renderer": task.get("renderer", "standard"),
         "fingerprint": fingerprint,
@@ -268,7 +254,6 @@ def install(app, *, runtime, code, connect, transaction, access, role, actor, bo
         return (
             credential
             and credential["id"] in project["codes"]
-            and (project["roles"] is None or project["roles"][credential["id"]] == role())
             and (role() != "listener" or project["listener_visible"])
         )
 
