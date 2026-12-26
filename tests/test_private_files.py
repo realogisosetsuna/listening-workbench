@@ -13,6 +13,10 @@ class PrivateFileTests(unittest.TestCase):
         original.mkdir(mode=0o700)
         uid = os.getuid()
         with intake.directory(None, intake.parts(str(original)[1:]), uid) as fd:
+            with intake.directory(None, iter(intake.parts(str(original)[1:])), uid) as same:
+                self.assertTrue(os.path.samestat(os.fstat(same), os.fstat(fd)))
+            with self.assertRaises(ValueError), intake.directory(None, [], uid):
+                pass
             pinned = original.rename(base / "two")
             original.mkdir(mode=0o700)
             (original / "test").write_bytes(b"other")

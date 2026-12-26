@@ -66,7 +66,9 @@ def owner(fd, uid, *, inbox=False):
 
 @contextmanager
 def directory(parent, names, uid):
-    require(all(parts(n) == [n] for n in names))
+    require(not isinstance(names, (str, bytes)))
+    names = tuple(names)
+    require(names and len(names) <= 16 and all(parts(n) == [n] for n in names))
     fd = os.dup(parent) if parent is not None else os.open("/", TRAVERSE)
     try:
         for i, name in enumerate(names):

@@ -65,7 +65,7 @@ def records(path):
             require(stat.S_ISREG(st.st_mode) and st.st_nlink == 1)
             with os.fdopen(os.open(name, FLAGS, dir_fd=fd), "rb") as stream:
                 before = os.fstat(stream.fileno())
-                require(stable(st, before) and before.st_uid == os.getuid() and not before.st_mode & 0o022)
+                require(stable(st, before) and before.st_uid == os.getuid() and not before.st_mode & 0o077)
                 require(0 < before.st_size <= MAX_RECORD)
                 content = stream.read(before.st_size + 1)
                 require(len(content) == before.st_size)
@@ -82,13 +82,20 @@ def records(path):
 
 def size(vault, root):
     """Read an immutable operator copy while its writer is excluded by the caller."""
-    require(root.parent == directory(vault) and (TEMP.fullmatch(root.name) or PACK.fullmatch(root.name)))
-    with opened(root) as fd:
-        st = os.fstat(fd)
-        total, entries = _size(fd, st.st_dev, bool(TEMP.fullmatch(root.name)), True)
-        require((total, entries) == _size(fd, st.st_dev, bool(TEMP.fullmatch(root.name)), True))
-        require(stable(st, root.lstat()))
-        return total
+    require(root.parent == Path(vault) and (TEMP.fullmatch(root.name) or PACK.fullmatch(root.name)))
+    with opened(vault) as parent:
+        initial = os.fstat(parent)
+        fd = os.open(root.name, FLAGS | os.O_DIRECTORY, dir_fd=parent)
+        try:
+            st = os.fstat(fd)
+            require(st.st_uid == os.getuid() and not st.st_mode & 0o077 and st.st_dev == initial.st_dev)
+            total, entries = _size(fd, st.st_dev, bool(TEMP.fullmatch(root.name)), True)
+            require((total, entries) == _size(fd, st.st_dev, bool(TEMP.fullmatch(root.name)), True))
+            require(stable(st, os.stat(root.name, dir_fd=parent, follow_symlinks=False)))
+            require(stable(initial, os.fstat(parent)) and stable(initial, Path(vault).lstat()))
+            return total
+        finally:
+            os.close(fd)
 
 
 def _size(fd, device, temporary, top):
@@ -97,7 +104,7 @@ def _size(fd, device, temporary, top):
     entries = {}
     for name in os.listdir(fd):
         st = os.stat(name, dir_fd=fd, follow_symlinks=False)
-        require(st.st_uid == os.getuid() and not st.st_mode & 0o022 and st.st_dev == device)
+        require(st.st_uid == os.getuid() and not st.st_mode & 0o077 and st.st_dev == device)
         entries[name] = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
         if stat.S_ISDIR(st.st_mode):
             child = os.open(name, FLAGS | os.O_DIRECTORY, dir_fd=fd)

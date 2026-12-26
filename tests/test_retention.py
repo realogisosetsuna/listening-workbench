@@ -14,6 +14,7 @@ from ops import retention as r
 
 class RetentionTests(unittest.TestCase):
     def setUp(self):
+        self.addCleanup(os.umask, os.umask(0o077))
         self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.state, self.snap, self.vault = [self.base / p for p in ("review-state", "bindings", "vault")]
         for path in self.state, self.snap, self.vault:
@@ -113,3 +114,29 @@ class RetentionTests(unittest.TestCase):
 
         with patch.object(os, "stat", side_effect=grow), self.assertRaises(ValueError):
             r.size(self.vault, pack)
+
+    def test_extra_reader_and_swapped_vault(self):
+        pack = self.pack(1)
+        wav = pack / "audio/q.wav"
+        wav.chmod(0o640)
+        with self.assertRaises(ValueError):
+            r.size(self.vault, pack)
+        wav.chmod(0o600)
+        f = self.snap / "private.json"
+        f.write_text("{}")
+        f.chmod(0o640)
+        with self.assertRaises(ValueError):
+            list(r.records(self.snap))
+        original = os.open
+
+        def swap(name, *args, **kwargs):
+            if name == pack.name:
+                self.vault.rename(self.base / "saved")
+                self.vault.mkdir()
+                self.vault.chmod(0o755)
+                pack.mkdir(mode=0o700)
+            return original(name, *args, **kwargs)
+
+        with patch.object(os, "open", side_effect=swap), self.assertRaises(ValueError):
+            r.size(self.vault, pack)
+        self.assertTrue((self.base / "saved").exists())
