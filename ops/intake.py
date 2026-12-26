@@ -17,6 +17,7 @@ import shutil
 import stat
 import struct
 import tempfile
+import wave
 
 LIMIT = 64 << 20
 FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
@@ -157,7 +158,7 @@ def copy_set(fd, uid, target, obj, budget):
     (target / "manifest.jsonl").write_bytes(data)
     digest = hashlib.sha256(data)
     available = budget - len(data)
-    folders_used = set()
+    folders_used, questions = set(), set()
     count = references = playback_bytes = 0
     seen = {}
     for line in io.BytesIO(data):
@@ -166,6 +167,9 @@ def copy_set(fd, uid, target, obj, budget):
         count += 1
         require(count <= obj["count"] and len(line) <= 1 << 20)
         item = json.loads(line.decode(), object_pairs_hook=unique)
+        question = item["id"]
+        require(isinstance(question, str) and question and question not in questions)
+        questions.add(question)
         tracks = item["tracks"]
         require(isinstance(tracks, list) and 1 <= len(tracks) <= 64)
         references += len(tracks)
@@ -178,7 +182,14 @@ def copy_set(fd, uid, target, obj, budget):
                 require(len(folders_used) <= 2048)
                 with directory(fd, folders, uid) if folders else nullcontext(fd) as parent:
                     wav = read(parent, filename, uid, min(LIMIT, available))
-                require(wav[:4] == b"RIFF" and wav[8:12] == b"WAVE")
+                # Match the service's PCM contract. Do not parse untrusted metadata
+                # in an external decoder. Refuse a short payload even with a valid digest.
+                with wave.open(io.BytesIO(wav), "rb") as stream:
+                    n = stream.getnframes()
+                    channels = stream.getnchannels()
+                    require(channels in (1, 2) and stream.getsampwidth() == 2)
+                    require(8000 <= stream.getframerate() <= 192000 and 0 < 2 * channels * n <= len(wav))
+                    require(len(stream.readframes(n)) == 2 * n * channels)
                 output = target / path
                 output.parent.mkdir(parents=True, exist_ok=True)
                 with output.open("xb") as stream:
@@ -217,7 +228,7 @@ def freeze(*, inbox, owner_uid, project, pr, head, destination, max_bytes):
         root = os.fspath(inbox)
         require(root.startswith("/"))
         capacity(target.parent, max_bytes)
-        stage = Path(tempfile.mkdtemp(dir=target.parent))
+        stage = Path(tempfile.mkdtemp(prefix=".wb-upload-", dir=target.parent))
         try:
             with directory(None, parts(root[1:]), owner_uid) as base:
                 obj = request(base, owner_uid, project, pr, head)
@@ -237,5 +248,17 @@ def freeze(*, inbox, owner_uid, project, pr, head, destination, max_bytes):
         return result
     except IntakeError:
         raise
-    except (AttributeError, KeyError, OSError, ValueError, TypeError, OverflowError, RecursionError):
+    except (
+        AttributeError,
+        KeyError,
+        OSError,
+        ValueError,
+        TypeError,
+        OverflowError,
+        RecursionError,
+        wave.Error,
+        EOFError,
+        ZeroDivisionError,
+        struct.error,
+    ):
         raise IntakeError("Unreadable or malformed private application") from None
