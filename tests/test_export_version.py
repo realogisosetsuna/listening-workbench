@@ -107,6 +107,19 @@ class HistoryTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             export(state, "speech", "v1")
         health.side_effect = None
+        current = state / "bindings" / (new + ".json")
+        saved = current.read_bytes()
+        for broken in [
+            "{}",
+            '{"speech":{}}',
+            '{"speech":{"version":"v1","version":"v2"}}',
+            '{"speech":{"version":""}}',
+        ]:
+            current.write_text(broken)
+            with self.assertRaises(ValueError):
+                export(state, "speech", "v1")
+            self.assertFalse((state / "exports").exists())
+        current.write_bytes(saved)
         after = export(state, "speech", "v1")
         self.assertEqual(after.stat().st_mode & 0o777, 0o600)
         health.assert_called_with(8080, new, seconds=5)

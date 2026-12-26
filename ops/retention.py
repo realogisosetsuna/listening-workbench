@@ -294,11 +294,12 @@ def staging(cfg, max_bytes):
             shutil.rmtree(path)
 
 
-def promote(path):
-    """Promote only the unmarked data child. Never rename a marked temporary tree."""
+def finish_copy(path):
+    """Finalize storage only. A pack name confers no right to serve any data."""
     path = directory(path)
     require(TEMP.fullmatch(path.name) and owned(path))
     budget = int(os.getxattr(path, RESERVED, follow_symlinks=False))
+    require(set(os.listdir(path)) == {"data"} and size(path.parent, path) <= budget)
     source = directory(path / "data")
     require(MARK not in os.listxattr(source) and stat.S_ISREG((source / "manifest.jsonl").lstat().st_mode))
     before = source.lstat()

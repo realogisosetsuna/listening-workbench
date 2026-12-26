@@ -64,7 +64,7 @@ class RetentionTests(unittest.TestCase):
             (data / "q.wav").write_bytes(b"12345678")
             self.assertFalse(r.owned(data))
             before = data.stat()
-            pack = r.promote(path)
+            pack = r.finish_copy(path)
             self.assertTrue(os.path.samestat(before, pack.stat()) and r.owned(pack))
         self.assertFalse(path.exists())
         return pack
@@ -87,6 +87,15 @@ class RetentionTests(unittest.TestCase):
             self.assertEqual(set(r.candidates(self.cfg)), {pack})
             self.assertTrue(pack.exists())
 
+    def test_no_extraneous_pages_beside_the_copy(self):
+        with r.staging(self.cfg, 2) as folder:
+            (folder / "data").mkdir()
+            (folder / "data/manifest.jsonl").write_bytes(b"{}")
+            (folder / "pages").write_bytes(b"oversize")
+            with self.assertRaises(ValueError):
+                r.finish_copy(folder)
+        self.assertFalse(folder.exists())
+
     def test_promotion_rejects_oversize_or_already_marked_data(self):
         for extra in (False, True):
             with r.staging(self.cfg, 1) as path:
@@ -96,7 +105,7 @@ class RetentionTests(unittest.TestCase):
                 if not extra:
                     r.claim(child)
                 with self.assertRaises(ValueError):
-                    r.promote(path)
+                    r.finish_copy(path)
             self.assertEqual(list(self.vault.iterdir()), [])
 
     def test_interrupted_rename_is_recognized_before_any_later_write(self):

@@ -1,10 +1,6 @@
-"""Freeze one private application into a trusted operator-owned parent directory.
+"""Descriptor-based reads of private Linux files with a single named ACL recipient."""
 
-No project code is imported. The caller must use the trusted project loader to
-validate question semantics and media on the frozen copy before activation.
-"""
-
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 import errno
 import hashlib
 import io
@@ -15,8 +11,6 @@ import re
 import stat
 import struct
 import tempfile
-import subprocess
-import sys
 
 LIMIT = 64 << 20
 FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
@@ -114,118 +108,3 @@ def unique(pairs):
     obj = dict(pairs)
     require(len(obj) == len(pairs))
     return obj
-
-
-def request(fd, uid, project, pr, head):
-    require(type(pr) is int and pr > 0 and re.fullmatch("[a-f0-9]{40}", head))
-    require(re.fullmatch("[a-z0-9][a-z0-9_-]{0,79}", project))
-    try:
-        data = read(fd, f"PR-{pr}-{head}.json", uid, 8192)
-    except FileNotFoundError:
-        raise MissingRequest("Private application pending") from None
-    obj = json.loads(data.decode(), object_pairs_hook=unique)
-    require(
-        isinstance(obj, dict)
-        and obj.keys() - {"replace_version"}
-        == {"project", "pr", "head", "data", "version", "count", "digest"}
-    )
-    require(type(obj["pr"]) is int and (obj["project"], obj["pr"], obj["head"]) == (project, pr, head))
-    require(type(obj["count"]) is int and 1 <= obj["count"] <= 10000)
-    for key in ("version", "replace_version"):
-        if key in obj:
-            require(re.fullmatch("[A-Za-z0-9][A-Za-z0-9_.-]{0,99}", obj[key]))
-            require(obj[key] not in {"prototype", "constructor", "tie"})
-    require(obj.get("replace_version") != obj["version"])
-    require(re.fullmatch("[a-f0-9]{64}", obj["digest"]))
-    return obj
-
-
-def copy_set(fd, uid, target, obj, budget):
-    data = read(fd, "manifest.jsonl", uid, min(LIMIT, budget))
-    (target / "manifest.jsonl").write_bytes(data)
-    digest = hashlib.sha256(data)
-    available = budget - len(data)
-    count = references = playback_bytes = 0
-    seen = {}
-    for line in io.BytesIO(data):
-        if not line.strip():
-            continue
-        count += 1
-        require(count <= obj["count"] and len(line) <= 1 << 20)
-        item = json.loads(line.decode(), object_pairs_hook=unique)
-        tracks = item["tracks"]
-        require(isinstance(tracks, list) and 1 <= len(tracks) <= 64)
-        references += len(tracks)
-        require(references <= 20000)
-        for track in tracks:
-            path = track["path"]
-            if path not in seen:
-                *folders, filename = parts(path)
-                require(filename.lower().endswith(".wav"))
-                with directory(fd, folders, uid) if folders else nullcontext(fd) as parent:
-                    wav = read(parent, filename, uid, min(LIMIT, available))
-                require(wav[:4] == b"RIFF" and wav[8:12] == b"WAVE")
-                output = target / path
-                output.parent.mkdir(parents=True, exist_ok=True)
-                with output.open("xb") as stream:
-                    stream.write(wav)
-                available -= len(wav)
-                seen[path] = hashlib.sha256(wav).hexdigest(), len(wav)
-            checksum, size = seen[path]
-            digest.update(checksum.encode("ascii"))
-            playback_bytes += size
-            require(playback_bytes <= 4 * budget)
-    require(count == obj["count"] and digest.hexdigest() == obj["digest"])
-
-
-def freeze(*, inbox, owner_uid, project, pr, head, destination, max_bytes):
-    """Copy only referenced WAV files. No writable link to the sender survives."""
-    try:
-        require(type(owner_uid) is int and owner_uid >= 0 and type(max_bytes) is int and max_bytes > 0)
-        target = Path(destination)
-        require(target.is_absolute() and not os.path.lexists(target))
-        root = os.fspath(inbox)
-        require(root.startswith("/"))
-        with directory(None, parts(root[1:]), owner_uid) as base:
-            obj = request(base, owner_uid, project, pr, head)
-            with directory(base, parts(obj["data"]), owner_uid) as fd:
-                with tempfile.TemporaryDirectory(dir=target.parent) as temporary:
-                    stage = Path(temporary) / "data"
-                    stage.mkdir(mode=0o700)
-                    copy_set(fd, owner_uid, stage, obj, max_bytes)
-                    stage.rename(target)
-        return dict(
-            root=str(target),
-            **{k: v for k, v in obj.items() if k in ("version", "replace_version", "count", "digest")},
-        )
-    except IntakeError:
-        raise
-    except (KeyError, OSError, ValueError, TypeError, OverflowError, RecursionError):
-        raise IntakeError("Unreadable or malformed private application") from None
-
-
-def validate(trusted, pages, slug, spec, count):
-    # Only the site's trusted loader is on the isolated import path. The
-    # candidate data and public task are read as files, never imported.
-    script = """
-import json, sys, resource
-from pathlib import Path
-resource.setrlimit(resource.RLIMIT_AS, (1536 << 20, 1536 << 20))
-resource.setrlimit(resource.RLIMIT_CPU, (120, 120))
-sys.path.insert(0, sys.argv[1])
-from core.private_steps import load_submission
-p = load_submission(Path(sys.argv[2]), sys.argv[3], json.load(sys.stdin))
-if len(p['items']) != int(sys.argv[4]):
-    sys.exit(2)
-print(p['fingerprint'])
-"""
-    result = subprocess.run(
-        [sys.executable, "-IB", "-c", script, trusted, pages, slug, str(count)],
-        input=json.dumps(spec),
-        capture_output=True,
-        text=True,
-        timeout=240,
-        env={},
-    )
-    require(result.returncode == 0 and re.fullmatch("[0-9a-f]{64}", result.stdout.strip()))
-    return result.stdout.strip()
