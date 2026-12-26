@@ -140,6 +140,37 @@ class LocalReviewTests(unittest.TestCase):
         review.run_once(self.cfg)
         self.assertEqual([e[0] for e in self.events], ["POST", "PUT"])
 
+    def test_100_prs_and_duplicate_on_second_page(self):
+        page_one = [PR] + [
+            dict(PR, number=n, user={"id": 456}, head={"sha": str(n)}) for n in range(100, 199)
+        ]
+        page_two = [dict(PR, number=555, user={"id": 456})]
+
+        def paged(repo, path, method="GET", payload=None):
+            if path.startswith("/pulls?"):
+                return page_one if path.endswith("page=1") else page_two
+            return self.reply(repo, path, method, payload)
+
+        self.api.side_effect = paged
+        review.run_once(self.cfg)
+        self.codex.assert_not_called()
+        page_two.clear()
+        review.run_once(self.cfg)
+        self.codex.assert_called_once()
+        self.assertEqual([e[0] for e in self.events], ["POST"])
+        page_two.append(dict(PR, number=555, user={"id": 456}))
+        review.run_once(self.cfg)
+        self.assertEqual([e[0] for e in self.events], ["POST"])
+
+    def test_duplicate_during_review_preserves_reports_without_rebilling(self):
+        with patch.object(review, "unambiguous", return_value=False):
+            review.run_once(self.cfg)
+        self.assertEqual(json.loads(self.state.read_text())["stage"], "ready")
+        self.assertFalse(self.events)
+        review.run_once(self.cfg)
+        self.codex.assert_called_once()
+        self.assertEqual([e[0] for e in self.events], ["POST"])
+
     def test_same_sha_on_other_pr_cannot_merge(self):
         def wrong_pr(repo, path, method="GET", payload=None):
             data = self.reply(repo, path, method, payload)

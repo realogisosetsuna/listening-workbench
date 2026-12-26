@@ -7,6 +7,7 @@ objects only. It never checks out a PR, runs its tests or installs dependencies.
 """
 
 import argparse
+from collections import Counter
 import contextlib
 import fcntl
 import json
@@ -69,13 +70,27 @@ def current(repo, pr):
     return fresh
 
 
+def open_pulls(repo):
+    """Fetch all pages. Never authorize using a partial or visibly inconsistent result."""
+    rows = []
+    seen = set()
+    while True:
+        page = len(rows) // 100 + 1
+        batch = api(repo, f"/pulls?state=open&base=main&per_page=100&sort=created&direction=asc&page={page}")
+        gate.need(isinstance(batch, list) and len(batch) <= 100, "Invalid PR page")
+        for item in batch:
+            gate.need(item["number"] not in seen, "PRs changed during pagination")
+            seen.add(item["number"])
+            rows.append(item)
+        if len(batch) < 100:
+            return rows
+
+
 def unambiguous(repo, pr):
     """Commit statuses are shared by SHA. Authorize merges per PR, not via that status alone."""
-    # Small teams only. Fail closed when the entire set does not fit on one page.
-    opened = api(repo, "/pulls?state=open&base=main&per_page=100")
-    return len(opened) < 100 and [
-        item["number"] for item in opened if item["head"]["sha"] == pr["head"]["sha"]
-    ] == [pr["number"]]
+    return [item["number"] for item in open_pulls(repo) if item["head"]["sha"] == pr["head"]["sha"]] == [
+        pr["number"]
+    ]
 
 
 def read_patch(repo, number, base, head):
@@ -152,6 +167,38 @@ def allowed(grants, project):
     return grants == ["*"] or (project is not None and project in grants)
 
 
+def dispatch(cfg, pr, path, record):
+    """Revalidate stored evidence and live grants after a temporary duplicate disappears."""
+    repo, uid = cfg["repo"], str(pr["user"]["id"])
+    number, base, head = pr["number"], pr["base"]["sha"], pr["head"]["sha"]
+    project = record["project"]
+    gate.need(
+        record["stage"] == "ready"
+        and (record["repo"], record["pr"], record["base"], record["head"], record["uid"])
+        == (repo, number, base, head, uid),
+        "Mismatched local evidence",
+    )
+    if not allowed(cfg["authors"].get(uid, []), project) or time.time() - record["created"] > 86400:
+        record["stage"] = "expired"
+        save(path, record)
+        return
+    lenses = ("primary",) if project else ("primary", "secondary")
+    gate.need(len(record["reports"]) == len(lenses), "Incomplete local evidence")
+    inputs = {"pr": str(number), "base": base, "head": head, "mode": "local"}
+    for lens, result in zip(lenses, record["reports"]):
+        inputs[lens] = json.dumps(result, ensure_ascii=False)
+        gate.report(inputs[lens], base, head)
+    if not unambiguous(repo, pr):
+        return
+    current(repo, pr)
+    record["stage"] = "dispatching"
+    save(path, record)
+    api(repo, "/actions/workflows/review.yml/dispatches", "POST", {"ref": "main", "inputs": inputs})
+    approved = all(r["decision"] == "pass" for r in record["reports"])
+    record["stage"] = "pending-checks" if approved and project and cfg["auto_merge"] else "dispatched"
+    save(path, record)
+
+
 def review(cfg, pr, path):
     number, base, head = pr["number"], pr["base"]["sha"], pr["head"]["sha"]
     uid = str(pr["user"]["id"])
@@ -169,23 +216,18 @@ def review(cfg, pr, path):
             record["stage"] = "outside-grant"
             return
         lenses = ("primary",) if project else ("primary", "secondary")
-        inputs = {"pr": str(number), "base": base, "head": head, "mode": "local"}
         for lens in lenses:
             prompt = gate.review_input(number, base, head, lens, project, diff, contract)
             report = codex(prompt, base, head)
             record["reports"].append(report)
-            inputs[lens] = json.dumps(report, ensure_ascii=False)
             save(path, record)
-        current(repo, pr)
-        gate.need(unambiguous(repo, pr), "Ambiguous head before dispatch")
-        api(repo, "/actions/workflows/review.yml/dispatches", "POST", {"ref": "main", "inputs": inputs})
-        approved = all(r["decision"] == "pass" for r in record["reports"])
-        record["stage"] = "pending-checks" if approved and project and cfg["auto_merge"] else "dispatched"
+        record["stage"] = "ready"
     except Exception as exc:
         record.update(stage="error", error=type(exc).__name__)
         raise
     finally:
         save(path, record)
+    dispatch(cfg, pr, path, record)
 
 
 def run_passed(repo, url, name, event, base, head, sha, number):
@@ -278,10 +320,10 @@ def try_merge(cfg, pr, path, record):
 def run_once(cfg):
     repo = cfg["repo"]
     pending = []
-    opened = api(repo, "/pulls?state=open&base=main&per_page=100")
-    gate.need(len(opened) < 100, "Too many open PRs for an unambiguous check")
+    opened = open_pulls(repo)
+    counts = Counter(p["head"]["sha"] for p in opened)
     for pr in opened:
-        if sum(other["head"]["sha"] == pr["head"]["sha"] for other in opened) != 1:
+        if counts[pr["head"]["sha"]] != 1:
             continue
         if pr["draft"] or not cfg["authors"].get(str(pr["user"]["id"])):
             continue
@@ -293,6 +335,9 @@ def run_once(cfg):
             review(cfg, pr, path)
             return
         record = json.loads(path.read_text(encoding="utf-8"))
+        if record["stage"] == "ready":
+            dispatch(cfg, pr, path, record)
+            return
         if cfg["auto_merge"] and record["stage"] == "pending-checks":
             pending.append((path.stat().st_mtime, pr, path, record))
     if pending:
