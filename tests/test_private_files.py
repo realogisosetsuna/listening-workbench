@@ -1,0 +1,35 @@
+import os
+from pathlib import Path
+import tempfile
+import unittest
+
+from ops import intake
+
+
+class PrivateFileTests(unittest.TestCase):
+    def test_anchored_reads(self):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        original = base / "one"
+        original.mkdir(mode=0o700)
+        uid = os.getuid()
+        with intake.directory(None, intake.parts(str(original)[1:]), uid) as fd:
+            pinned = original.rename(base / "two")
+            original.mkdir(mode=0o700)
+            (original / "test").write_bytes(b"other")
+            f = pinned / "test"
+            f.write_bytes(b"original")
+            f.chmod(0o600)
+            self.assertEqual(intake.read(fd, "test", uid, 8), b"original")
+            for name in ("../one/test", str(f), "test"):
+                with self.assertRaises(ValueError):
+                    intake.read(fd, name, uid, 7)
+            f.chmod(0o640)
+            with self.assertRaises(ValueError):
+                intake.read(fd, "test", uid, 8)
+            f.chmod(0o600)
+            (pinned / "hard").hardlink_to(f)
+            with self.assertRaises(ValueError):
+                intake.read(fd, "test", uid, 8)
+            (pinned / "link").symlink_to(f)
+            with self.assertRaises(OSError):
+                intake.read(fd, "link", uid, 8)

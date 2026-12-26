@@ -33,34 +33,19 @@ class RetentionTests(unittest.TestCase):
         (p / "audio/q.wav").write_bytes(b"12345678")
         return self.age(p, days)
 
-    def record(self, n, pack, stage, days=4):
-        f = self.state / f"{n}-{'a' * 40}-{'b' * 40}.json"
-        record = dict(stage=stage, publication={"spec": {"root": str(pack)}})
-        if stage == "pending-checks":
-            record["created"] = self.now - days * r.DAY
-        f.write_text(json.dumps(record))
-        return self.age(f, days)
-
-    def test_unknown_and_in_flight_protect_files_before_any_cleanup(self):
-        for i, status in enumerate(
-            ["merged", "merge-requested", "unknown", "pending-checks", "merge-refused", "expired"], 1
-        ):
-            self.record(i, self.pack(i), status)
-        rollback = self.pack(7)
-        orphan = self.pack(8)
-        (self.snap / "old.json").write_text(json.dumps({"s": {"root": str(rollback)}}))
-        found = dict(r.inventory(self.cfg))
-        self.assertEqual({int(p.name.split("-")[1], 16) for p in found}, {2, 3, 4, 5, 6, 8})
-        self.assertEqual(
-            {int(p.name.split("-")[1], 16) for p, t in found.items() if t < self.now}, {4, 5, 6, 8}
-        )
-        r.check_capacity(self.cfg, r.LIMIT - 60)
+    def test_readonly_sizes_and_records(self):
+        pack = self.pack(1)
+        self.assertEqual(r.size(pack, pack), 10)
+        (pack / "audio/alias.wav").symlink_to(pack / "audio/q.wav")
         with self.assertRaises(ValueError):
-            r.check_capacity(self.cfg, r.LIMIT - 59)
-        (orphan / "link").symlink_to(self.base)
+            r.size(pack, pack)
+        record = self.snap / "study.json"
+        record.write_text("{}")
+        self.assertEqual(list(r.records(self.snap))[0][-1], {})
+        record.write_text('{"k":1,"k":2}')
         with self.assertRaises(ValueError):
-            r.check_capacity(self.cfg, 1)
-        (orphan / "link").unlink()
-        (self.snap / "old.json").write_text("malformed")
+            list(r.records(self.snap))
+        record.unlink()
+        record.symlink_to(self.state)
         with self.assertRaises(ValueError):
-            r.check_capacity(self.cfg, 1)
+            list(r.records(self.snap))

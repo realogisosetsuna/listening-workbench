@@ -229,7 +229,9 @@ def checks(browser, base, codes):
     assert item["locked"]["region"] == {"track": item["tracks"][0]["id"], "start": 0.1, "end": 0.66}
 
     # Keep a queued callback from the first real channel for a post-switch replay.
-    page.add_init_script("""if (window === top) {
+    # open_project calls page.goto with a different query string. Capture
+    # only channels created in the resulting custom document.
+    page.add_init_script("""if (window === top && location.search === '?test=custom') {
       const Channel = window.MessageChannel;
       window.MessageChannel = class extends Channel {
         constructor() { super(); window.firstPort ??= this.port1; }

@@ -1,9 +1,21 @@
-"""Common Linux request validation for offline submitters. No reader or publication service."""
+"""Descriptor-based reads of private Linux files with a single named ACL recipient."""
 
+from contextlib import contextmanager
 import errno
+import hashlib
+import io
+import json
 import os
+from pathlib import Path
+import re
 import stat
 import struct
+import tempfile
+
+LIMIT = 64 << 20
+FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+# Linux can traverse an ancestor without asking to list its contents.
+TRAVERSE = getattr(os, "O_PATH", os.O_RDONLY) | os.O_NOFOLLOW | os.O_DIRECTORY
 
 
 class IntakeError(ValueError):
@@ -43,6 +55,41 @@ def reader(node, info, *, default=False):
     require(group[1] == other[1] == 0 and mask[1] == expected and perm in (expected, 5))
     require(uid != info.st_uid)
     return uid
+
+
+def owner(fd, uid, *, inbox=False):
+    info = os.fstat(fd)
+    require(info.st_uid == uid and reader(fd, info) == os.getuid())
+    if inbox:
+        require(reader(fd, info, default=True) == os.getuid())
+
+
+@contextmanager
+def directory(parent, names, uid):
+    require(all(parts(n) == [n] for n in names))
+    fd = os.dup(parent) if parent is not None else os.open("/", TRAVERSE)
+    try:
+        for i, name in enumerate(names):
+            ancestor = parent is None and i < len(names) - 1
+            child = os.open(name, TRAVERSE if ancestor else FLAGS | os.O_DIRECTORY, dir_fd=fd)
+            os.close(fd)
+            fd = child
+            if not ancestor:
+                owner(fd, uid, inbox=parent is None)
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def read(parent, name, uid, limit):
+    require(parts(name) == [name])
+    with os.fdopen(os.open(name, FLAGS, dir_fd=parent), "rb") as source:
+        info = os.fstat(source.fileno())
+        owner(source.fileno(), uid)
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and 0 < info.st_size <= limit)
+        data = source.read(info.st_size + 1)
+        require(len(data) == info.st_size)
+        return data
 
 
 def unique(pairs):

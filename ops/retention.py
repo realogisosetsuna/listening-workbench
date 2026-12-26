@@ -49,49 +49,6 @@ def records(path):
         yield file.name, st.st_mtime, value
 
 
-def reference(spec):
-    p = Path(spec["root"])
-    require(p.is_absolute())
-    return p.resolve()
-
-
-def inventory(cfg):
-    state = directory(cfg["state"])
-    vault = directory(cfg["publish"]["vault"])
-    final = set()
-    for _, _, snapshot in records(state.parent / "bindings"):
-        for spec in snapshot.values():
-            root = reference(spec)
-            if root.is_relative_to(vault):
-                require(root.parent == vault)
-                final.add(root)
-    keep_until = {}
-    for name, modified, record in records(state):
-        require(RECORD.fullmatch(name))
-        if "publication" not in record:
-            continue
-        root = reference(record["publication"]["spec"])
-        require(root.parent == vault and PACK.fullmatch(root.name))
-        stage = record["stage"]
-        # In-flight merge requests and unknown states must never expire automatically.
-        deadline = math.inf
-        if stage == "merged":
-            final.add(root)
-        elif stage in ("expired", "merge-refused") and not record.get("merge_sha"):
-            deadline = modified + DAY
-        elif stage == "pending-checks" and not record.get("merge_sha"):
-            started = record["created"]
-            require(type(started) in (float, int) and math.isfinite(started) and started > 0)
-            deadline = max(started + DAY, modified) + DAY
-        keep_until[root] = max(deadline, keep_until.get(root, 0))
-    for root in vault.iterdir():
-        if (PACK.fullmatch(root.name) or TEMP.fullmatch(root.name)) and root not in final:
-            directory(root)
-            if TEMP.fullmatch(root.name):
-                require(stat.S_IMODE(root.lstat().st_mode) == 0o700)
-            yield root, max(keep_until.get(root, 0), root.stat().st_mtime + DAY)
-
-
 def size(root, folder):
     total = 0
     for path in folder.iterdir():
@@ -109,14 +66,3 @@ def size(root, folder):
             )
             total += st.st_size
     return total
-
-
-def check_capacity(cfg, max_bytes):
-    """Read-only estimate. No reservations. Any writer must lock across checks and writes."""
-    try:
-        require(type(max_bytes) is int and 0 < max_bytes <= LIMIT)
-        for root, _ in inventory(cfg):
-            max_bytes += size(root, root)
-            require(max_bytes <= LIMIT)
-    except ERRORS:
-        raise ValueError("Private staging quota or inventory check failed") from None
