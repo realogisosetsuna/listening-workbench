@@ -25,8 +25,13 @@ class Demo(unittest.TestCase):
             self.assertNotIn("unsafe-eval", policy)
             self.assertNotIn(b"client_session_token", response.data)
             self.assertTrue(
-                {"single", "ab", "panel", "staged", "custom"}
+                {"single", "ab", "panel", "staged", "custom", "segment"}
                 <= {r["id"] for r in c.get("/api/projects").json["projects"]}
             )
+            segment = c.get("/api/projects/segment/items/1").get_json()
+            self.assertEqual(
+                [f["kind"] for f in segment["step"]["fields"]], ["multiple_choice", "interval", "text"]
+            )
+            self.assertEqual([t["role"] for t in segment["tracks"]], ["target"])
             for task in c.get("/api/tasks").json["tasks"]:
                 self.assertEqual(c.get("/api/tasks/" + task["id"]).status_code, 200)

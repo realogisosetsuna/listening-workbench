@@ -87,7 +87,7 @@ class LocalReviewTests(unittest.TestCase):
                 "actor": {"login": "owner"},
                 "head_sha": HEAD if ci else BASE,
                 "path": ".github/workflows/" + ("ci" if ci else "review") + ".yml",
-                "display_title": ("CI" if ci else "Review") + f" {BASE}..{HEAD}",
+                "display_title": ("CI" if ci else "Review") + f" PR-12 {BASE}..{HEAD}",
                 "status": "completed",
                 "conclusion": "success",
             }
@@ -118,6 +118,37 @@ class LocalReviewTests(unittest.TestCase):
         self.assertEqual(self.codex.call_count, 2)
         self.assertIn("secondary", self.events[0][2]["inputs"])
         self.assertEqual(len(self.events), 1)
+
+    def test_same_sha_on_other_pr_cannot_merge(self):
+        def wrong_pr(repo, path, method="GET", payload=None):
+            data = self.reply(repo, path, method, payload)
+            if path == "/actions/runs/1":
+                data["display_title"] = f"Review PR-13 {BASE}..{HEAD}"
+            return data
+
+        self.api.side_effect = wrong_pr
+        review.run_once(self.cfg)
+        review.run_once(self.cfg)
+        self.assertEqual([e[0] for e in self.events], ["POST"])
+
+    def test_core_requires_explicit_request_and_two_reports_and_two_round_status(self):
+        self.cfg["authors"] = {"123": ["*"]}
+        self.diff.return_value = (None, "core", "doc")
+        review.run_once(self.cfg)
+        with self.assertRaises(ValueError):
+            review.merge_reviewed_core(self.cfg, 12, "c" * 40)
+        with self.assertRaises(ValueError):
+            review.merge_reviewed_core(self.cfg, 12, HEAD)  # only one remote review
+
+        def both(repo, path, method="GET", payload=None):
+            data = self.reply(repo, path, method, payload)
+            if "/statuses?" in path:
+                data[0]["description"] = f"2 review(s) passed against {BASE[:12]}"
+            return data
+
+        self.api.side_effect = both
+        review.merge_reviewed_core(self.cfg, 12, HEAD)
+        self.assertEqual([e[0] for e in self.events], ["POST", "PUT"])
 
     def test_no_retry_after_timeout(self):
         self.codex.side_effect = TimeoutError()

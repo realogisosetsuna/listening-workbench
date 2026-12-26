@@ -129,6 +129,7 @@ def setup_demo(root, *, only=None, data=None):
     tones = [sample(folder / f"signal-{i}.wav", hz) for i, hz in enumerate((260, 350, 430, 520, 570))]
     legacy(root, tones)
     projects = {}
+    # Discover every example, including segment, without a hard-coded registry.
     for spec in sorted((HERE / "evaluations").glob("*/task.json")):
         slug = spec.parent.name
         if slug.startswith("_") or (only and slug != only):

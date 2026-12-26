@@ -1,5 +1,5 @@
 name: Test workbench
-run-name: CI ${{ github.event.pull_request.base.sha || github.sha }}..${{ github.event.pull_request.head.sha || github.sha }}
+run-name: CI PR-${{ github.event.pull_request.number || 0 }} ${{ github.event.pull_request.base.sha || github.sha }}..${{ github.event.pull_request.head.sha || github.sha }}
 
 on:
   pull_request:

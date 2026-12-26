@@ -1,5 +1,5 @@
 name: Review exact PR revision
-run-name: Review ${{ inputs.base }}..${{ inputs.head }}
+run-name: Review PR-${{ inputs.pr }} ${{ inputs.base }}..${{ inputs.head }}
 
 on:
   # Dispatched by the trusted reviewer. Fork CI runs separately without secrets.
