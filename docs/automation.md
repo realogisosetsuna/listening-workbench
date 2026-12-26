@@ -2,6 +2,8 @@
 
 公开仓库允许外部同学通过 fork 提交 PR。GitHub 协作权限、网站访问码、服务器登录权限彼此独立。项目作者无需进入生产机器。请勿把实际音频、访问码、答案、私人路径或人员信息放入 PR、运行日志和审查意见。自动审查需要将补丁和公开接口说明交给模型，审查结果会出现在公开的 Actions 页面。
 
+普通 PR 的 CI 使用 `pull_request`。高权限审查工作流只接受仓库所有者在受保护的 `main` 发起的 `workflow_dispatch`，由节点程序自动派发或维护者手动触发。保留 GitHub 对公开仓库 [pull_request_target 的默认限制](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target)。未获授权的 PR 会显示必需的审查状态尚未报告。
+
 ## 提交者会看到什么
 
 | 检查 | 工作内容 | 失败或等待时如何处理 |
@@ -54,9 +56,9 @@ python3 -I ops/review.py --config "$REVIEW_CONFIG"
 
 ## 方案 B · GitHub 托管 Codex 审查
 
-若使用本地定时器，请让 `CODEX_REVIEW_ENABLED` 保持关闭，避免重复审查。若选择托管方式，先建立仅允许受保护 `main` 分支的 GitHub Environment `codex-review`，在环境内配置 `OPENAI_API_KEY`，再把仓库变量 `CODEX_REVIEW_ENABLED` 设为 `true`。按需在 `CODEX_AUTO_AUTHORS` 填逗号分隔的受信 GitHub 登录名。未配置时仅仓库所有者本人发布并触发的 PR 自动使用额度。托管名单按登录名授权，变更登录名后及时更新。此模式使用 API 计费。
+若使用本地定时器，请让 `CODEX_REVIEW_ENABLED` 保持关闭，避免重复审查。若选择托管方式，先建立仅允许受保护 `main` 分支的 GitHub Environment `codex-review`，在环境内配置 `OPENAI_API_KEY`，再把仓库变量 `CODEX_REVIEW_ENABLED` 设为 `true`。只有仓库所有者发起的指定提交审查可以调用此模式，使用 API 计费。
 
-其他提交需要仓库所有者明确授权本次 PR 的提交对。例如在仓库的受信任副本中执行下列命令，将 12 替换为目标 PR 编号。
+托管方式需要仓库所有者明确授权本次 PR 的提交对。例如在仓库的受信任副本中执行下列命令，将 12 替换为目标 PR 编号。
 
 ```bash
 pr=12

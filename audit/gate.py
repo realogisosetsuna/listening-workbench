@@ -175,16 +175,12 @@ def status(head, state, description):
     )
 
 
-def mode_for(event_name, event, actor, owner, enabled, allowlist):
-    if event_name == "workflow_dispatch":
-        need(actor == owner, "Only the repository owner can dispatch a review")
-        mode = event["inputs"]["mode"]
-        need(mode == "local" or (mode == "codex" and enabled), "Mode not enabled")
-        return mode
-    need(event_name == "pull_request_target", "Unsupported trigger")
-    author = event["pull_request"]["user"]["login"]
-    allowed = {s.strip() for s in allowlist.split(",") if s.strip()} | {owner}
-    return "codex" if enabled and actor == author and author in allowed else "wait"
+def mode_for(event_name, event, actor, owner, enabled):
+    need(event_name == "workflow_dispatch", "Unsupported trigger")
+    need(actor == owner, "Only the repository owner can dispatch a review")
+    mode = event["inputs"]["mode"]
+    need(mode == "local" or (mode == "codex" and enabled), "Mode not enabled")
+    return mode
 
 
 def publish(number, base, head, rounds, texts):
@@ -220,20 +216,9 @@ def actions(command):
     repo, owner = env["GITHUB_REPOSITORY"], env["GITHUB_REPOSITORY_OWNER"]
     need(env["GITHUB_REF"] == "refs/heads/main", "Use the protected main branch")
     name = env["GITHUB_EVENT_NAME"]
-    mode = mode_for(
-        name,
-        event,
-        env["GITHUB_ACTOR"],
-        owner,
-        env.get("ENABLED") == "true",
-        env.get("AUTO_AUTHORS", ""),
-    )
-    if name == "workflow_dispatch":
-        args = event["inputs"]
-        number, base, head = args["pr"], args["base"], args["head"]
-    else:
-        pr = event["pull_request"]
-        number, base, head = str(pr["number"]), pr["base"]["sha"], pr["head"]["sha"]
+    mode = mode_for(name, event, env["GITHUB_ACTOR"], owner, env.get("ENABLED") == "true")
+    args = event["inputs"]
+    number, base, head = args["pr"], args["base"], args["head"]
     validate_refs(number, base, head)
     need(env["GITHUB_SHA"] == base, "Review policy must match current base")
     check_pr(api(f"/pulls/{number}"), repo, base, head)
@@ -244,9 +229,6 @@ def actions(command):
         if rounds == 2:
             texts.append(env["SECOND"] if env["SECOND_JOB"] == "success" else "")
         publish(number, base, head, rounds, texts)
-        return
-    if mode == "wait":
-        status(head, "pending", "Awaiting authorized review on main")
         return
     status(head, "pending", "Validating the exact base and head revisions")
     project, _ = patch(number, base, head)

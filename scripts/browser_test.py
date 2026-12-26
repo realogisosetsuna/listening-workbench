@@ -89,6 +89,19 @@ def checks(browser, base, codes):
     page.click("#project-next")
     expect(page.locator("#project-current")).to_have_text("第 2 / 3 题")
 
+    open_project("segment")
+    play_all(page, 1)
+    page.locator("[name=answer-features]").first.check()
+    page.locator("[name=answer-features]").nth(1).check()
+    seconds = page.locator("[data-field=region] input[type=number]")
+    seconds.first.fill("0.1")
+    seconds.nth(1).fill("0.66")
+    page.click("#project-next")
+    expect(page.locator("#project-current")).to_have_text("第 2 / 3 题")
+    item = page.request.get(base + "/api/projects/segment/items/1").json()
+    assert item["locked"]["features"] == ["持续音", "人声"]
+    assert item["locked"]["region"] == {"track": item["tracks"][0]["id"], "start": 0.1, "end": 0.66}
+
     open_project("custom")
     frame = page.frame_locator("#project-fields iframe")
     button = frame.get_by_role("button", name="几步远")
@@ -109,7 +122,7 @@ def checks(browser, base, codes):
     expect(page.locator("#project-save")).to_be_hidden()
     expect(page.locator("[data-field=transcript]")).to_have_count(0)
     assert not errors, errors
-    print("Browser passed · five projects, audio, drafts, locked steps, iframe and listener mode")
+    print("Browser passed · six projects, audio, drafts, locked steps, iframe and listener mode")
 
 
 def main():

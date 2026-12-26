@@ -43,26 +43,18 @@ class ReviewGateTests(unittest.TestCase):
             gate.review_count(b"")
 
     def test_external_pr_cannot_spend_key(self):
-        def mode(actor="contributor", enabled=True, names=""):
-            return gate.mode_for(
-                "pull_request_target",
-                {"pull_request": PR},
-                actor,
-                "owner",
-                enabled,
-                names,
-            )
-
-        self.assertEqual(mode(), "wait")
-        self.assertEqual(mode(names="*"), "wait")
-        self.assertEqual(mode(actor="other", names="contributor"), "wait")
-        self.assertEqual(mode(enabled=False, names="contributor"), "wait")
-        self.assertEqual(mode(names="teammate, contributor"), "codex")
+        for event_name in ("pull_request_target", "pull_request", "push"):
+            with self.subTest(event=event_name), self.assertRaises(ValueError):
+                gate.mode_for(event_name, {"pull_request": PR}, "owner", "owner", True)
+        hosted = {"inputs": {"mode": "codex"}}
+        with self.assertRaises(ValueError):
+            gate.mode_for("workflow_dispatch", hosted, "owner", "owner", False)
+        self.assertEqual(gate.mode_for("workflow_dispatch", hosted, "owner", "owner", True), "codex")
         dispatch = {"inputs": {"mode": "local"}}
         with self.assertRaises(ValueError):
-            gate.mode_for("workflow_dispatch", dispatch, "contributor", "owner", True, "")
+            gate.mode_for("workflow_dispatch", dispatch, "contributor", "owner", True)
         self.assertEqual(
-            gate.mode_for("workflow_dispatch", dispatch, "owner", "owner", False, ""),
+            gate.mode_for("workflow_dispatch", dispatch, "owner", "owner", False),
             "local",
         )
 
@@ -168,7 +160,7 @@ class ReviewGateTests(unittest.TestCase):
                     )
                 self.assertEqual(self.states[-1], (HEAD, "failure"))
 
-    def test_unapproved_public_event_waits_without_fetching_candidate(self):
+    def test_unapproved_public_event_rejected_before_github_or_git(self):
         with tempfile.TemporaryDirectory() as directory:
             event = Path(directory) / "event.json"
             event.write_text(json.dumps({"pull_request": PR}), encoding="utf-8")
@@ -181,7 +173,6 @@ class ReviewGateTests(unittest.TestCase):
                 "GITHUB_EVENT_NAME": "pull_request_target",
                 "GITHUB_EVENT_PATH": str(event),
                 "ENABLED": "true",
-                "AUTO_AUTHORS": "",
             }
             with (
                 patch.dict(os.environ, env),
@@ -189,6 +180,7 @@ class ReviewGateTests(unittest.TestCase):
                 patch.object(gate, "patch") as fetch,
                 patch.object(gate, "status") as status,
             ):
-                gate.actions("plan")
+                with self.assertRaisesRegex(ValueError, "Unsupported trigger"):
+                    gate.actions("plan")
                 fetch.assert_not_called()
-                self.assertEqual(status.call_args.args[:2], (HEAD, "pending"))
+                status.assert_not_called()

@@ -28,6 +28,7 @@ python run.py --dev
 | [ab](evaluations/ab/task.json) | 参考音、多候选盲选、平局 | [本地体验](http://127.0.0.1:5000/#project=ab) |
 | [panel](evaluations/panel/task.json) | 多音轨分别打分、偏好排序 | [本地体验](http://127.0.0.1:5000/#project=panel) |
 | [staged](evaluations/staged/task.json) | 先确认初判，再显示描述评分 | [本地体验](http://127.0.0.1:5000/#project=staged) |
+| [segment](evaluations/segment/task.json) | 多选特征、起止时间与可选备注 | [本地体验](http://127.0.0.1:5000/#project=segment) |
 | [custom](evaluations/custom/) | 沙箱内自定义 HTML、CSS 和 JavaScript | [本地体验](http://127.0.0.1:5000/#project=custom) |
 
 ```bash
