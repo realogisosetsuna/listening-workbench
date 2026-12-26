@@ -11,7 +11,7 @@ from unittest.mock import patch
 import run
 import server
 from core import dialect
-from core.projects import load_project
+from core.projects import load_project, proof
 
 SLUG = "dialect-shanghai"
 BASE = "/api/projects/" + SLUG
@@ -243,7 +243,14 @@ class DialectTests(unittest.TestCase):
         run.write(release, dict(digest="invalid"))
         with self.assertRaisesRegex(ValueError, "摘要"):
             load_project(server.CODE, SLUG, self.binding)
-        run.write(release, dict(digest="a" * 64))
+        hashes = [
+            hashlib.sha256((root / t["path"]).read_bytes()).hexdigest() for i in rows for t in i["tracks"]
+        ]
+
+        def bind(d):
+            run.write(release, dict(digest=d, proof=proof(d, manifest.read_bytes(), hashes)))
+
+        bind("a" * 64)
         self.app = server.create_app(self.root, allowed_audio_roots=[self.root])
         exported = self.login("developer").get(BASE + "/export").json
         self.assertEqual(exported["release_digest"], "a" * 64)
@@ -254,9 +261,13 @@ class DialectTests(unittest.TestCase):
             self.assertEqual(view.status_code, 200)
             self.assertNotIn(b"digest", view.data)
             self.assertNotIn(b"sha256", view.data)
-        run.write(release, dict(digest="b" * 64))
+        bind("b" * 64)
         with self.assertRaisesRegex(ValueError, "新版本"):
             server.create_app(self.root, allowed_audio_roots=[self.root])
+
+        manifest.write_bytes(manifest.read_bytes() + b"\n")
+        with self.assertRaisesRegex(ValueError, "摘要"):
+            load_project(server.CODE, SLUG, self.binding)
 
     def test_fixed_order_and_dialect_identity(self):
         rows = []

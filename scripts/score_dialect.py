@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import tempfile
 
@@ -89,7 +90,11 @@ def score(pkg, source, report):
             check=True,
             timeout=120,
         )
-        result = (root / "report.json").read_bytes()
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        with os.fdopen(os.open(root / "report.json", flags), "rb") as src:
+            require(stat.S_ISREG(os.fstat(src.fileno()).st_mode))
+            result = src.read((64 << 20) + 1)
+            require(len(result) <= 64 << 20)
         require(json.loads(result)["total_submissions_found"] == len(files))
         with os.fdopen(os.open(report, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as dest:
             dest.write(result)

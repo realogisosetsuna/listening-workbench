@@ -256,10 +256,11 @@ window.createDialectStudy = function ({ el, button, writable, dev }) {
     let previous = 0;
     const update = (leaving = false) => {
       const now = player.currentTime;
-      if (now > previous && !player.seeking && (!document.hidden || leaving === true) && !row.view.done) {
-        row.clock.add((now - previous) * 1000);
-      }
+      const delta = now - previous;
       previous = now;
+      if (delta > 0 && !player.seeking && (!document.hidden || leaving === true) && !row.view.done) {
+        row.clock.add(delta * 1000);
+      }
       progress.value = now;
       btn.disabled = !player.src || track.blocked;
       btn.textContent = player.paused ? (player.ended ? '↻ 重听' : now ? '▶ 继续' : '▶ 播放') : 'Ⅱ 暂停';

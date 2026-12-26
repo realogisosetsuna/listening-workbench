@@ -135,7 +135,7 @@ class StudyTest(unittest.TestCase):
         self.assertEqual(counts, {k: 131 for k in study.CODES})
         source = self.ready / "shanghai"
         self.assertNotIn("unrelated", (source / "manifest.jsonl").read_text())
-        self.assertEqual(set(json.loads((source / "release.json").read_text())), {"digest"})
+        self.assertEqual(set(json.loads((source / "release.json").read_text())), {"digest", "proof"})
         self.assertEqual(len(list(source.iterdir())), 131 + 2)
         self.assertTrue(
             all(not f.is_symlink() and not f.stat().st_mode & 0o077 for f in self.ready.rglob("*"))

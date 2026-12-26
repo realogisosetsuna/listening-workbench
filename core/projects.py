@@ -128,6 +128,10 @@ def read_item(root, obj, task):
     return obj
 
 
+def proof(digest, manifest, hashes):
+    return hashlib.sha256(digest.encode() + manifest + "".join(hashes).encode()).hexdigest()
+
+
 def load_project(code, slug, binding):
     check(SLUG.fullmatch(slug), "项目名无效")
     check(
@@ -172,18 +176,23 @@ def load_project(code, slug, binding):
             release = json.loads(read_beneath(root, "release.json", 4096))
             check(
                 isinstance(release, dict)
-                and release.keys() == {"digest"}
+                and release.keys() == {"digest", "proof"}
                 and isinstance(release["digest"], str)
-                and re.fullmatch(r"[0-9a-f]{64}", release["digest"]),
+                and re.fullmatch(r"[0-9a-f]{64}", release["digest"])
+                and release["proof"]
+                == proof(release["digest"], manifest, (t["sha"] for i in items for t in i["tracks"])),
                 "方言听评数据版本摘要无效",
             )
-            # Compare the declared release and actual manifest independently at scoring time.
             identity = dict(
                 release_digest=release["digest"], content_digest=hashlib.sha256(manifest).hexdigest()
             )
     fingerprint_parts = [task, items, components]
     if identity:
         fingerprint_parts.append(identity)
+        for name in ("dialect.js", "dialect-fields.js"):
+            fingerprint_parts.append(
+                hashlib.sha256(read_beneath(code, "static/" + name, 512 << 10)).hexdigest()
+            )
     fingerprint = hashlib.sha256(encode(fingerprint_parts).encode()).hexdigest()
     return {
         "identity": identity,

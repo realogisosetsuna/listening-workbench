@@ -523,18 +523,19 @@ window.createProjects = function ({
     );
     const useServer = button('采用服务器记录', () => discard(row));
     alert.replaceChildren('其他窗口已保存新内容。请核对记录后选择需要保留的版本。', compare, useServer);
-    // An answered local draft already includes every track. Keep its complete listening record.
     const compatible =
       !row.clock ||
-      remote.heard.every((id) => saved.heard.includes(id)) ||
-      saved.heard.every((id) => remote.heard.includes(id));
+      (Object.keys(saved.values).length &&
+        remote.listen_ms === saved.listen_ms &&
+        remote.elapsed_ms === saved.elapsed_ms &&
+        same(remote.heard, saved.heard));
+    if (!compatible) alert.prepend('两个窗口的记录无法合并。请先记下本次选择，再恢复服务器记录。');
     if (compatible && remote.version === saved.version && !remote.done && remote.step_index === saved.step) {
       alert.append(
         button('用本次编辑覆盖草稿', () => {
           if (!live(row) || state.busy) return;
           row.conflict = false;
           alert.hidden = true;
-          row.clock?.restore(remote);
           row.clock?.restore(saved);
           row.view = remote;
           row.draft = saved.values;
@@ -1064,7 +1065,7 @@ window.createProjects = function ({
             valid = value && Object.keys(value).length === count;
             break;
           case 'multiple_choice':
-            valid = value?.length >= (field.min ?? 1);
+            valid = value?.length >= (field.min ?? (field.optional ? 0 : 1));
             break;
           case 'text':
             valid = field.optional || (typeof value === 'string' && !!value.trim());

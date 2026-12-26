@@ -17,7 +17,7 @@ from core import dialect
 from core.contract import identifier, text
 from core.dialect import CODES, expected
 from scripts.score_dialect import SCORER
-from core.projects import MAX_AUDIO_BYTES, pcm, read_beneath
+from core.projects import MAX_AUDIO_BYTES, pcm, proof, read_beneath
 
 
 class InputError(ValueError):
@@ -93,6 +93,7 @@ def import_questions(pkg, region, target=None):
                 raw = read_beneath(pkg, path, MAX_AUDIO_BYTES)
                 params, _ = pcm(raw)
                 check(params.framerate == 24000 and params.nchannels == 1, "音频需为 24 kHz 单声道")
+                check(len(raw) == 44 + params.nframes * 2, "请移除 WAV 附加数据")
                 durations[name] = params.nframes / params.framerate
                 hashes[name] = sha(raw)
                 if target is not None:
@@ -116,7 +117,8 @@ def import_questions(pkg, region, target=None):
     digest = sha(json.dumps([evidence, ordered], sort_keys=True, separators=(",", ":")).encode())
     if target is not None:
         write(target / "manifest.jsonl", manifest)
-        write(target / "release.json", json.dumps(dict(digest=digest)).encode())
+        seal = proof(digest, manifest, (h for group in ordered for h in group))
+        write(target / "release.json", json.dumps(dict(digest=digest, proof=seal)).encode())
     return dict(evidence, release_digest=digest), rows, durations, hashes
 
 
