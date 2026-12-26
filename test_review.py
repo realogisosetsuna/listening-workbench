@@ -164,6 +164,19 @@ class LocalReviewTests(unittest.TestCase):
         review.run_once(self.cfg)
         self.assertEqual([e[0] for e in self.events], ["POST"])
 
+    def test_unverified_newer_check_blocks_fallback_to_past_success(self):
+        def incomplete(repo, path, method="GET", payload=None):
+            data = self.reply(repo, path, method, payload)
+            if "/check-runs?" in path:
+                run = data["check_runs"][0]
+                data["check_runs"].append(dict(run, id=91, details_url=None, conclusion=None))
+            return data
+
+        self.api.side_effect = incomplete
+        review.run_once(self.cfg)
+        review.run_once(self.cfg)
+        self.assertEqual([e[0] for e in self.events], ["POST"])
+
     def test_close_during_pagination_defers_missed_pr_until_next_poll(self):
         rows = [dict(PR, number=n, user={"id": 456}) for n in range(100, 200)] + [PR]
 

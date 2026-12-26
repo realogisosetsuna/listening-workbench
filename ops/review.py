@@ -197,18 +197,26 @@ def run_result(repo, url, name, event, base, head, sha, number):
         r"https://github\.com/" + re.escape(repo) + r"/actions/runs/([0-9]+)(?:/job/[0-9]+)?", url or ""
     )
     if not match:
-        return None
+        return False
     run = api(repo, "/actions/runs/" + match[1])
     title = "CI" if name == "ci" else "Review"
     if not (
         run["event"] == event
         and run["head_sha"] == sha
         and run["path"] == f".github/workflows/{name}.yml"
-        and run["display_title"] == f"{title} PR-{number} {base}..{head}"
         and (name == "ci" or run["actor"]["login"] == repo.split("/")[0])
     ):
+        return False
+    # Only skip a positively identified check from a different pull request.
+    # An unrecognized check cannot justify falling back to a previous success.
+    identity = re.fullmatch(
+        rf"{title} PR-([1-9][0-9]*) ([0-9a-f]{{40}})\.\.{head}", run["display_title"] or ""
+    )
+    if not identity:
+        return False
+    if identity[1] != str(number):
         return None
-    return run["status"] == "completed" and run["conclusion"] == "success"
+    return identity[2] == base and run["status"] == "completed" and run["conclusion"] == "success"
 
 
 def verified(repo, pr):
@@ -241,13 +249,13 @@ def verified(repo, pr):
     results = api(repo, f"/commits/{head}/check-runs?check_name=workbench-ci&filter=all&per_page=100")
     if results.get("total_count", len(results["check_runs"])) != len(results["check_runs"]):
         return False
-    runs = [
-        r
-        for r in results["check_runs"]
-        if r["name"] == "workbench-ci" and r["app"]["slug"] == "github-actions" and r["head_sha"] == head
-    ]
+    runs = results["check_runs"]
     for run in sorted(runs, key=lambda r: r["id"], reverse=True):
-        passed = run_result(repo, run["details_url"], "ci", "pull_request", base, head, head, pr["number"])
+        if run["name"] != "workbench-ci" or run["app"]["slug"] != "github-actions" or run["head_sha"] != head:
+            return False
+        passed = run_result(
+            repo, run.get("details_url"), "ci", "pull_request", base, head, head, pr["number"]
+        )
         if passed is not None:
             return passed and run["conclusion"] == "success"
     return False
