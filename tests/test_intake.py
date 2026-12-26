@@ -106,9 +106,12 @@ class IntakeTests(unittest.TestCase):
 
     def test_truncated_audio_and_duplicate_ids_rejected_before_any_promotion(self):
         valid = self.wav.read_bytes()
-        self.wav.write_bytes(valid[:-2])
-        self.bind()
-        self.rejected()
+        bad_bits = valid[:34] + struct.pack("<H", 12) + valid[36:]
+        bad_chunk = valid[:12] + b"JUNK" + struct.pack("<I", 2**32 - 1) + valid[20:]
+        for bad in (valid[:-2], bad_bits, bad_chunk):
+            self.wav.write_bytes(bad)
+            self.bind()
+            self.rejected()
         self.wav.write_bytes(valid)
         self.bind()
         raw = self.manifest.read_bytes() * 2
@@ -118,6 +121,18 @@ class IntakeTests(unittest.TestCase):
         self.request.write_text(json.dumps(dict(request, count=2, digest=digest.hexdigest())))
         self.rejected()
         self.bind()
+        self.assertEqual(intake.freeze(**self.args)["count"], 1)
+
+    def test_sync_failure_before_and_after_the_move(self):
+        with patch.object(os, "fsync", side_effect=OSError):
+            self.rejected()
+        with patch.object(intake, "sync_directory", side_effect=OSError):
+            with self.assertRaises(intake.UnconfirmedCopy):
+                intake.freeze(**self.args)
+        self.assertEqual((self.target / "音频/a.WAV").read_bytes(), self.wav.read_bytes())
+        with self.assertRaises(intake.IntakeError):
+            intake.freeze(**self.args)
+        intake.exclusive_move(self.target, self.target.with_name("unconfirmed"))
         self.assertEqual(intake.freeze(**self.args)["count"], 1)
 
     def test_interrupted_copy_can_be_quarantined_and_retried_offline(self):
