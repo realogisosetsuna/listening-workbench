@@ -145,7 +145,7 @@ def release_for(cfg, approval):
             temp.write_bytes(active.read_bytes() if active.exists() else b"{}")
         require(not os.path.lexists(frozen), "Concurrent release binding")
         temp.replace(frozen)
-        cfg["_fresh_binding"] = frozen
+        cfg["_fresh_binding"] = str(frozen)
     return target
 
 
@@ -348,6 +348,7 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         cfg = json.loads(config.read_text())
         require(Path(cfg["state"]) == state, "Deployment configuration changed")
+        cfg.pop("_fresh_binding", None)
         if args.rollback:
             (state / "paused").touch()
             release = (state / "previous").resolve(strict=True)
@@ -363,8 +364,11 @@ def main():
                 rehearsed = rehearse(config, cfg, release)
             except BaseException:
                 # Only a new, never-activated binding can be set aside for a corrected retry.
-                fresh = cfg.pop("_fresh_binding", None)
-                if fresh and (state / "current").resolve(strict=True) != release:
+                fresh = state / "bindings" / (release.name + ".json")
+                if (
+                    cfg.pop("_fresh_binding", None) == str(fresh)
+                    and (state / "current").resolve(strict=True) != release
+                ):
                     fresh.rename(fresh.with_suffix(".failed-" + secrets.token_hex(12)))
                 raise
             if not args.stage_only:

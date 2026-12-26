@@ -135,7 +135,16 @@ def restricted(settings, snapshot, *, activating=False, release=None):
     """Only the manual audience is a live ceiling. Paths and versions come from the release."""
     if not configured(settings):
         check(not any({"receipt", "roles", "expected_fingerprint"} & s.keys() for s in snapshot.values()))
-        return snapshot
+        if not snapshot:
+            return {}
+        manual = load(Path(settings["runtime"]) / "projects.json")
+        return {
+            k: v
+            for k, v in snapshot.items()
+            if k in manual
+            and set(scope(v, {})) <= set(scope(manual[k], {}))
+            and (not v.get("listener_visible") or manual[k].get("listener_visible"))
+        }
     state = private(settings["state"])
     cfg = load(state / "review.json")
     policy = cfg["publish"]
@@ -383,8 +392,10 @@ def compose(settings, git, current, sha, release):
     for slug, spec in previous.items():
         if slug in projects:
             manual[slug] = spec
-        else:
+        elif "receipt" not in spec:
             outside(spec, vault)
+        else:
+            check(slug not in manual)
     for slug in projects:
         check(SLUG.fullmatch(slug))
         directory = "evaluations/" + slug + "/"

@@ -50,7 +50,7 @@ def main():
     runtime = (options.stage or Path(cfg["runtime"])).resolve(strict=True)
     if options.stage and runtime == Path(cfg["runtime"]).resolve():
         raise SystemExit("Refusing to stage with production storage")
-    publishing.configured(cfg)
+    managed = publishing.configured(cfg)
     os.chdir(release)
     sys.path.insert(0, str(release))
     os.environ.update(cfg["settings"], WORKBENCH_RUNTIME=str(runtime), WORKBENCH_RELEASE=release.name)
@@ -73,7 +73,8 @@ def main():
                 tmp.flush()
                 os.environ["WORKBENCH_BINDINGS"] = tmp.name
         app = create_app(runtime_dir=runtime)
-        legacy_guard(app, cfg, effective)
+        if managed:
+            legacy_guard(app, cfg, effective)
     if Path(app.extensions["workbench_runtime"]) != runtime:
         raise RuntimeError("Incorrect serving runtime")
     if release.name == "legacy":
