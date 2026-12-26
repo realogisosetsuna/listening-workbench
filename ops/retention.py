@@ -1,8 +1,8 @@
 """Bound private staging copies. Writers hold review and deployment locks in order.
 
 The operator also serializes updates to runtime/projects.json under deploy.lock.
-Prune takes those same locks itself. A final staging lock serializes admission
-through promotion and excludes cleanup, including for independent local writers.
+A final staging lock serializes admission through promotion. There is no
+automatic retirement here. The inventory and candidate list are read-only.
 """
 
 from contextlib import contextmanager
@@ -112,7 +112,18 @@ def reference(spec):
     return p.resolve()
 
 
-def inventory(cfg):
+def active_snapshots(state):
+    names = set()
+    for alias in ("current", "previous"):
+        link = state.parent / alias
+        require(link.is_symlink())
+        release = link.resolve(strict=True)
+        require(release.is_dir() and re.fullmatch("[a-f0-9]{40}", release.name))
+        names.add(release.name + ".json")
+    return names
+
+
+def inventory(cfg, *, for_retirement=False):
     state = directory(cfg["state"])
     vault = directory(cfg["publish"]["vault"])
     final = set()
@@ -122,12 +133,20 @@ def inventory(cfg):
     # Pending bindings never expire, but are charged until published.
     keep_until = {reference(spec): math.inf for spec in pending.values()}
     require(all(p.parent == vault for p in keep_until if p.is_relative_to(vault)))
-    for _, _, snapshot in records(state.parent / "bindings"):
+    # Admission also works before a first deploy. Retirement needs positive
+    # evidence that both live and rollback bindings were included in this scan.
+    required = active_snapshots(state) if for_retirement else set()
+    found = set()
+    for filename, _, snapshot in records(state.parent / "bindings"):
+        found.add(filename)
         for spec in snapshot.values():
             root = reference(spec)
             if root.is_relative_to(vault):
                 require(root.parent == vault)
                 final.add(root)
+    require(required <= found)
+    if for_retirement:
+        require(required == active_snapshots(state))
     for name, modified, record in records(state):
         require(RECORD.fullmatch(name))
         stage = record["stage"]
@@ -152,10 +171,6 @@ def inventory(cfg):
             final.add(root)
         elif stage in ("expired", "merge-refused") and not merging:
             deadline = modified + DAY
-        elif stage == "pending-checks" and not merging:
-            started = record["created"]
-            require(type(started) in (float, int) and math.isfinite(started) and started > 0)
-            deadline = max(started + DAY, modified) + DAY
         keep_until[root] = max(deadline, keep_until.get(root, 0))
     for root in vault.iterdir():
         if (PACK.fullmatch(root.name) or TEMP.fullmatch(root.name)) and root not in final:
@@ -223,9 +238,9 @@ def check_capacity(cfg, max_bytes):
 MARK = "user.listening_workbench"
 
 
-def marker(root):
+def marker(root, name=None):
     st = root.lstat()
-    return f"{st.st_dev}:{st.st_ino}:{root.name}".encode("ascii")
+    return f"{st.st_dev}:{st.st_ino}:{name or root.name}".encode("ascii")
 
 
 def claim(root):
@@ -289,11 +304,14 @@ def promote(path):
     before = source.lstat()
     destination = path.parent / ("wbpack-" + secrets.token_hex(16))
     require(not os.path.lexists(destination))
+    # Commit the final name and inode to the data child before making that
+    # name visible. A crash on either side leaves an identifiable copy.
+    os.setxattr(source, MARK, marker(source, destination.name), os.XATTR_CREATE, follow_symlinks=False)
     os.removexattr(path, RESERVED, follow_symlinks=False)
     source.rename(destination)
     try:
         require(os.path.samestat(before, destination.lstat()) and size(path.parent, destination) <= budget)
-        claim(destination)
+        require(owned(destination))
         return destination
     except BaseException:
         if os.path.samestat(before, destination.lstat()) and not os.path.lexists(source):
@@ -301,35 +319,27 @@ def promote(path):
         raise
 
 
-def prune(cfg):
-    """Call before taking the review lock. Older reviewers hold only that
-    lock and older deployers only deploy.lock. Take both in that order,
-    nonblocking, across the entire scan and removal. Never unlink a lock.
+def candidates(cfg):
+    """Return a read-only inventory of stale, marked copies, never delete them.
+
+    Callers must serialize review, deployment and staging in that order for a
+    consistent view. The returned identities are valid only under those locks.
+    The reviewer alone can declare a pending review expired.
     """
-    if not cfg.get("publish") or not shutil.rmtree.avoids_symlink_attacks:
-        return
-    try:
-        state = directory(cfg["state"])
-        require(state.name == "review-state")
-        with (
-            locked(state / "lock"),
-            locked(state.parent / "deploy.lock"),
-            locked(state.parent / "staging.lock"),
-        ):
-            vault = directory(cfg["publish"]["vault"])
-            now = time.time()
-            due = {p: p.lstat() for p, deadline in inventory(cfg) if now > deadline and owned(p)}
-            if not due:
-                return
-            with opened(vault) as fd:
-                for root in due:
-                    if PACK.fullmatch(root.name):
-                        require(stat.S_ISREG((root / "manifest.jsonl").lstat().st_mode))
-                    size(vault, root)
-                # If any reference appeared during validation, skip the batch.
-                require(due.keys() <= {p for p, deadline in inventory(cfg) if now > deadline})
-                for root, st in due.items():
-                    require(owned(root) and stable(st, os.stat(root.name, dir_fd=fd, follow_symlinks=False)))
-                    shutil.rmtree(root.name, dir_fd=fd)
-    except ERRORS:
-        return
+    state = directory(cfg["state"])
+    require(state.name == "review-state")
+    vault = directory(cfg["publish"]["vault"])
+    now = time.time()
+
+    def due():
+        return {p for p, deadline in inventory(cfg, for_retirement=True) if now > deadline and owned(p)}
+
+    roots = {p: p.lstat() for p in due()}
+    for root in roots:
+        if PACK.fullmatch(root.name):
+            require(stat.S_ISREG((root / "manifest.jsonl").lstat().st_mode))
+        size(vault, root)
+    if roots:
+        require(roots.keys() == due())
+        require(all(stable(st, root.lstat()) for root, st in roots.items()))
+    return roots

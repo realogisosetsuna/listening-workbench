@@ -15,7 +15,7 @@ class PrivatePrompts(unittest.TestCase):
         fixture.setUp()
         task = deepcopy(projects.SPEC)
         public = task["steps"]
-        public[1]["fields"][0]["label"] = "语气符合「{{private}}」吗"
+        public[1]["fields"][0]["label"] = "语气符合「{{private:低声耳语|兴高采烈}}」吗"
         projects.write_json(fixture.task, task)
         fixture.binding.update(version="prompts")
         fixture.bind()
@@ -47,7 +47,7 @@ class PrivatePrompts(unittest.TestCase):
             self.assertEqual(reply.status_code, 200)
             self.assertEqual(reply.json["step"], rows[number - 1]["steps"][1])
             self.assertEqual(reply.json["locked"]["choice"], ids[1])
-        for change in ("early", "listen", "range", "no-prompt", "unmarked"):
+        for change in ("early", "listen", "range", "no-prompt", "unmarked", "reversed"):
             altered = deepcopy(rows[0]["steps"])
             if change == "early":
                 altered[0]["fields"][0]["label"] = "改写"
@@ -57,6 +57,8 @@ class PrivatePrompts(unittest.TestCase):
                 altered[1]["fields"][0]["max"] = 10
             elif change == "no-prompt":
                 altered = deepcopy(public)
+            elif change == "reversed":
+                altered[1]["fields"][0]["label"] = "语气符合「越小越好」吗"
             else:
                 altered[1]["fields"][0]["label"] = "替换全部文案"
             with self.assertRaises(ValueError):

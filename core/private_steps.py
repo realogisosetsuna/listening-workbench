@@ -1,8 +1,9 @@
 """Check private prompts against fixed public questions after normal schema validation."""
 
+import re
 from .contract import check, validate_steps
 
-SLOT = "{{private}}"
+SLOT = "{{private"
 
 
 def check_prompts(public, steps, tracks):
@@ -19,15 +20,19 @@ def check_prompts(public, steps, tracks):
             if SLOT not in pattern:
                 check(expected == field, "不能替换公开问题")
                 continue
-            check(index > 0 and pattern.count(SLOT) == 1, "保密提示只可用于初判之后的题干")
-            left, right = pattern.split(SLOT)
+            match = re.fullmatch(r"([^{}]*)\{\{private:([^{}]+)\}\}([^{}]*)", pattern)
+            check(index > 0 and match, "请在初判后的题干中指定可用提示语")
+            left, choices, right = match.groups()
+            options = choices.split("|")
             check(
-                field == dict(expected, label=label)
-                and SLOT not in label
-                and label.startswith(left)
-                and label.endswith(right)
-                and label[len(left) : len(label) - len(right)].strip(),
-                "请仅填写后续步骤的保密提示",
+                (left + right).strip()
+                and 2 <= len(options) == len(set(options)) <= 100
+                and all(option.strip() == option and 0 < len(option) <= 120 for option in options),
+                "请固定评价问题，列出至少两个不同的可公开提示词",
+            )
+            check(
+                field == dict(expected, label=label) and label in {left + opt + right for opt in options},
+                "只允许使用已审核的提示词，不能改写题干",
             )
 
 
