@@ -67,6 +67,13 @@ class ReviewIntakeTests(unittest.TestCase):
             for method, _, body in self.local.events
         ]
 
+    def test_cannot_request_private_data_without_auto_merge(self):
+        self.local.state.unlink()
+        with self.assertRaisesRegex(ValueError, "automatic merge"):
+            review.run_once(dict(self.cfg, auto_merge=False))
+        self.assertEqual(self.record()["stage"], "error")
+        self.prepare.assert_not_called()
+
     def test_two_independent_prompts_and_two_matching_reports(self):
         first, second = [call.args[0] for call in self.local.codex.call_args_list]
         self.assertIn(review.gate.LENSES["primary"], first)
@@ -444,7 +451,8 @@ class ReviewIntakeTests(unittest.TestCase):
         self.recheck.side_effect = ValueError("expired")
         self.mergeable = "clean"
         review.run_once(self.cfg)
-        self.assertEqual(self.signals(), ["pending", "success", "failure"])
+        self.assertEqual(self.signals(), ["pending", "success", "POST", "failure"])
+        self.assertEqual(self.record()["stage"], "expired")
         self.assertEqual(self.recheck.call_count, 2)
 
     def test_missing_then_staged_then_clean_without_repeating_reviews(self):
@@ -494,7 +502,7 @@ class ReviewIntakeTests(unittest.TestCase):
         self.ci_success = True
         self.authorized.return_value = dict(self.rule, inbox="/private/reassigned")
         review.run_once(self.cfg)
-        self.assertEqual(self.signals(), ["success", "failure"])
+        self.assertEqual(self.signals(), ["success", "POST", "failure"])
         self.cfg["publish"]["projects"].clear()
         review.run_once(self.cfg)
         self.prepare.assert_called_once()
@@ -524,7 +532,11 @@ class ReviewIntakeTests(unittest.TestCase):
     def test_lost_failure_response_must_not_suppress_recovery_status(self):
         def lose_response(repo, path, method="GET", payload=None):
             response = self.reply(repo, path, method, payload)
-            if method == "POST" and payload["state"] == "failure":
+            if (
+                method == "POST"
+                and payload.get("context") == "workbench-data"
+                and payload["state"] == "failure"
+            ):
                 self.assertNotIn("data_status", self.record())
                 self.assertTrue(self.record()["data_attempt"])
                 raise TimeoutError
@@ -538,14 +550,12 @@ class ReviewIntakeTests(unittest.TestCase):
         self.recheck.side_effect = PermissionError()
         with self.assertRaises(TimeoutError):
             review.run_once(self.cfg)
-        self.assertEqual(self.signals(), ["success", "failure"])
+        self.assertEqual(self.signals(), ["success", "POST", "failure"])
+        self.local.api.side_effect = self.reply
         self.recheck.side_effect = None
-        self.mergeable = "unstable"
         review.run_once(self.cfg)
-        self.assertEqual(self.signals(), ["success", "failure", "success"])
-        self.mergeable = "clean"
-        review.run_once(self.cfg)
-        self.assertEqual(self.signals(), ["success", "failure", "success", "PUT"])
+        self.assertNotIn("PUT", self.signals())
+        self.assertEqual(self.record()["stage"], "expired")
         self.prepare.assert_called_once()
 
     def test_new_unstable_or_blocked_pr_is_not_a_data_retry(self):

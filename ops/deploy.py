@@ -145,6 +145,7 @@ def release_for(cfg, approval):
             temp.write_bytes(active.read_bytes() if active.exists() else b"{}")
         require(not os.path.lexists(frozen), "Concurrent release binding")
         temp.replace(frozen)
+        cfg["_fresh_binding"] = frozen
     return target
 
 
@@ -312,6 +313,8 @@ def deploy(cfg, release, *, rollback=False, rehearsed=None):
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
     snapshot(Path(cfg["runtime"]), Path(cfg["backup_dir"]) / (stamp + ".sqlite3"))
     if previous == release:
+        if publishing.configured(cfg):
+            run("systemctl", "--user", "restart", cfg["unit"])
         healthy(cfg["port"], release.name)
         return
     switch(link, release)
@@ -356,7 +359,14 @@ def main():
         else:
             release = release_for(cfg, args.approve_core)
         if release:
-            rehearsed = rehearse(config, cfg, release)
+            try:
+                rehearsed = rehearse(config, cfg, release)
+            except BaseException:
+                # Only a new, never-activated binding can be set aside for a corrected retry.
+                fresh = cfg.pop("_fresh_binding", None)
+                if fresh and (state / "current").resolve(strict=True) != release:
+                    fresh.rename(fresh.with_suffix(".failed-" + secrets.token_hex(12)))
+                raise
             if not args.stage_only:
                 deploy(cfg, release, rollback=args.rollback, rehearsed=rehearsed)
 

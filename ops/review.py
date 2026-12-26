@@ -196,6 +196,7 @@ def review(cfg, pr, path):
         # Keep the actual project in the record even when requiring both opinions.
         record["data_mode"] = data_mode(cfg, pr, project)
         if record["data_mode"] == "frozen":
+            gate.need(cfg["auto_merge"], "Private submission requires automatic merge")
             record["waiting_for_pack"] = True
         single = project if not record["data_mode"] else None
         lenses = ("primary",) if single else ("primary", "secondary")
@@ -351,6 +352,11 @@ def ready(cfg, record, path):
         data_status(repo, path, record, "pending", "Waiting for the private application for this PR and HEAD")
         return False
     except Exception as exc:
+        if record.get("data_status") == attestation(record):
+            record["withdraw"] = True
+            save(path, record)
+            expired(path, record, revoked=True)
+            return False
         record["data_error"] = type(exc).__name__
         save(path, record)
         data_status(
@@ -573,7 +579,7 @@ def run_once(cfg):
         # A newly discovered PR must not starve previously issued approvals.
         if record and record.get("data_attempt") and record["stage"] not in ("expired", "merged"):
             project = record["project"]
-            revoked = (
+            revoked = record.get("withdraw") or (
                 uid != record["uid"]
                 or not allowed(grants, project)
                 or record["data_mode"] != data_mode(cfg, pr, project)

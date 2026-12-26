@@ -50,7 +50,7 @@ def main():
     runtime = (options.stage or Path(cfg["runtime"])).resolve(strict=True)
     if options.stage and runtime == Path(cfg["runtime"]).resolve():
         raise SystemExit("Refusing to stage with production storage")
-    managed = publishing.configured(cfg)
+    publishing.configured(cfg)
     os.chdir(release)
     sys.path.insert(0, str(release))
     os.environ.update(cfg["settings"], WORKBENCH_RUNTIME=str(runtime), WORKBENCH_RELEASE=release.name)
@@ -62,7 +62,7 @@ def main():
 
     with ExitStack() as stack:
         effective = {}
-        if not options.stage and managed and release.name != "legacy":
+        if not options.stage and release.name != "legacy":
             # A previous release might grant a now-revoked role. Always narrow
             # the effective view at process startup without rewriting history.
             snapshot = publishing.load(binding)

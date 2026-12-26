@@ -87,6 +87,7 @@ def configured(settings):
     review = Path(settings["state"]) / "review.json"
     enabled = review.exists() and "publish" in load(review)
     check(settings.get("publisher", False) is enabled)
+    check(enabled or not ({"legacy_sha", "legacy_roles"} & settings.keys()))
     return enabled
 
 
@@ -133,6 +134,7 @@ def confirmed(record):
 def restricted(settings, snapshot, *, activating=False, release=None):
     """Only the manual audience is a live ceiling. Paths and versions come from the release."""
     if not configured(settings):
+        check(not any({"receipt", "roles", "expected_fingerprint"} & s.keys() for s in snapshot.values()))
         return snapshot
     state = private(settings["state"])
     cfg = load(state / "review.json")
@@ -157,6 +159,7 @@ def restricted(settings, snapshot, *, activating=False, release=None):
                 proof["publication"]["spec"] == spec
                 and proof["publication"]["fingerprint"] == spec["expected_fingerprint"]
             )
+            # enabled controls new submissions only. Codes and roles control existing participation.
             rule = projects[slug]
             check(proof["uid"] == rule["author"])
             if activating:
@@ -166,8 +169,7 @@ def restricted(settings, snapshot, *, activating=False, release=None):
         else:
             if slug not in manual:
                 continue
-            if "roles" not in spec and (not release or release != settings.get("legacy_sha")):
-                continue  # Historical roles cannot be inferred from current credentials.
+            check("roles" in spec or (release and release == settings.get("legacy_sha")))
             outside(spec, vault)
             rule = manual[slug]
             frozen = scope(spec, settings.get("legacy_roles"))

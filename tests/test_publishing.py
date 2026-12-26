@@ -263,6 +263,15 @@ class PublishingTests(unittest.TestCase):
         view = publishing.check_snapshot(self.settings, release)
         self.assertEqual(set(view), {"first"})
         self.assertEqual(view["first"]["version"], "v1")
+        deploy.switch(self.state / "current", release)
+        cfg = dict(self.settings, port=8000, unit="test", backup_dir=str(self.inbox))
+        with (
+            patch.object(deploy, "run") as call,
+            patch.object(deploy, "snapshot"),
+            patch.object(deploy, "healthy"),
+        ):
+            deploy.deploy(cfg, release, rehearsed=view)
+            call.assert_called_once_with("systemctl", "--user", "restart", "test")
 
     def test_previous_version_must_not_be_reused(self):
         record = self.request()
@@ -305,6 +314,22 @@ class PublishingTests(unittest.TestCase):
         self.assertIn("manual", narrowed)
         with self.assertRaises(ValueError):
             publishing.restricted(dict(self.settings, publisher=False), mapping)
+
+    def test_disabled_config_does_not_restore_revoked_access(self):
+        self.merge(self.request())
+        snapshot = self.compose()
+        with self.assertRaises(ValueError):
+            publishing.restricted(self.settings, self.manual, release="b" * 40)
+        self.cfg["publish"]["projects"]["first"]["enabled"] = False
+        self.cfg["authors"] = {}
+        write(self.state / "review.json", self.cfg)
+        self.assertIn("first", publishing.restricted(self.settings, snapshot))
+        cfg = dict(self.settings)
+        for key in ("legacy_sha", "legacy_roles", "publisher"):
+            cfg.pop(key, None)
+        write(self.state / "review.json", {})
+        with self.assertRaises(ValueError):
+            publishing.restricted(cfg, snapshot)
 
     def test_pending_manual_scope_and_vault_alias_are_checked_on_restart(self):
         self.merge(self.request())
