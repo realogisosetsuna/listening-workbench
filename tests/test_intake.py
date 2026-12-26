@@ -90,6 +90,44 @@ class IntakeTests(unittest.TestCase):
         with patch.object(intake.shutil, "rmtree", side_effect=AssertionError("post-commit cleanup")):
             self.assertEqual(intake.freeze(**self.args)["count"], 1)
 
+    def test_no_scratch_in_delegated_or_indirect_output(self):
+        ancestor = self.target.parent / "parent"
+        ancestor.mkdir(mode=0o700)
+        out = ancestor / "out"
+        out.mkdir(mode=0o700)
+        link = ancestor.with_name("alias")
+        link.symlink_to(ancestor)
+        with patch.object(tempfile, "mkdtemp") as create:
+            self.rejected(destination=link / "out/data")
+            ancestor.chmod(0o770)
+            self.rejected(destination=out / "data")
+            ancestor.chmod(0o700)
+            for default in (False, True):
+                acl(out, os.getuid() + 1000, default=default)
+                self.rejected(destination=out / "data")
+                os.removexattr(out, "system.posix_acl_default" if default else "system.posix_acl_access")
+                out.chmod(0o700)
+            create.assert_not_called()
+            self.assertEqual(list(out.iterdir()), [])
+
+    def test_named_source_replacement_is_never_opened_for_io(self):
+        original = os.open
+        swapped = []
+
+        def replace(name, flags, *a, **kw):
+            if name == self.wav.name:
+                self.assertTrue(flags & os.O_PATH)
+                fd = original(name, flags, *a, **kw)
+                self.wav.rename(self.wav.with_name("saved"))
+                os.mkfifo(self.wav, 0o600)
+                swapped.append(name)
+                return fd
+            return original(name, flags, *a, **kw)
+
+        with patch.object(os, "open", side_effect=replace):
+            self.rejected()
+        self.assertEqual(swapped, [self.wav.name])
+
     def test_nonprivate_output_and_parent_exchange(self):
         parent = self.target.parent / "out"
         parent.mkdir(mode=0o700)
