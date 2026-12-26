@@ -132,6 +132,7 @@ def inventory(cfg, *, for_retirement=False):
     pending = config(Path(settings["runtime"]) / "projects.json")
     # Pending bindings never expire, but are charged until published.
     keep_until = {reference(spec): math.inf for spec in pending.values()}
+    require(all(not vault.is_relative_to(p) for p in keep_until))
     require(all(p.parent == vault for p in keep_until if p.is_relative_to(vault)))
     # Admission also works before a first deploy. Retirement needs positive
     # evidence that both live and rollback bindings were included in this scan.
@@ -141,6 +142,7 @@ def inventory(cfg, *, for_retirement=False):
         found.add(filename)
         for spec in snapshot.values():
             root = reference(spec)
+            require(not vault.is_relative_to(root))
             if root.is_relative_to(vault):
                 require(root.parent == vault)
                 final.add(root)

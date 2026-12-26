@@ -72,6 +72,20 @@ class RetentionTests(unittest.TestCase):
             self.assertEqual(set(r.candidates(self.cfg)), {pending})
         self.assertTrue(pending.exists() and rollback.exists() and unmarked.exists())
 
+    def test_no_ancestor_can_reach_staged_audio_through_its_manifest(self):
+        pack = self.pack(49)
+        relative = str((pack / "audio/q.wav").relative_to(self.base))
+        (self.base / "manifest.jsonl").write_text(json.dumps({"tracks": [{"path": relative}]}))
+        for file in (self.projects, *self.snap.glob("*.json")):
+            for root in (self.vault, self.base):
+                file.write_text(json.dumps({"manual": {"root": str(root)}}))
+                with self.assertRaises(ValueError):
+                    r.candidates(self.cfg)
+                with self.assertRaises(ValueError):
+                    r.check_capacity(self.cfg, 1)
+                file.write_text("{}")
+        self.assertTrue((self.base / relative).is_file())
+
     def test_missing_active_or_rollback_snapshot_invalidates_retirement(self):
         pack = self.pack(3)
         for name in ("current", "previous"):
