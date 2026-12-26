@@ -131,25 +131,6 @@ class LocalReviewTests(unittest.TestCase):
         review.run_once(self.cfg)
         self.assertEqual([e[0] for e in self.events], ["POST"])
 
-    def test_core_requires_explicit_request_and_two_reports_and_two_round_status(self):
-        self.cfg["authors"] = {"123": ["*"]}
-        self.diff.return_value = (None, "core", "doc")
-        review.run_once(self.cfg)
-        with self.assertRaises(ValueError):
-            review.merge_reviewed_core(self.cfg, 12, "c" * 40)
-        with self.assertRaises(ValueError):
-            review.merge_reviewed_core(self.cfg, 12, HEAD)  # only one remote review
-
-        def both(repo, path, method="GET", payload=None):
-            data = self.reply(repo, path, method, payload)
-            if "/statuses?" in path:
-                data[0]["description"] = f"2 review(s) passed against {BASE[:12]}"
-            return data
-
-        self.api.side_effect = both
-        review.merge_reviewed_core(self.cfg, 12, HEAD)
-        self.assertEqual([e[0] for e in self.events], ["POST", "PUT"])
-
     def test_no_retry_after_timeout(self):
         self.codex.side_effect = TimeoutError()
         with self.assertRaises(TimeoutError):

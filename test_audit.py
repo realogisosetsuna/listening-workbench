@@ -42,6 +42,28 @@ class ReviewGateTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             gate.review_count(b"")
 
+    def test_new_pr_invalidates_earlier_result_but_late_reset_does_not_undo_fresh_review(self):
+        run = dict(
+            head_sha=HEAD,
+            path=".github/workflows/ci.yml",
+            event="pull_request",
+            created_at="2026-05-10T12:00:00Z",
+        )
+        for timestamp, reset in (("2026-05-10T11:00:00Z", True), ("2026-05-10T12:01:00Z", False)):
+            with (
+                patch.object(
+                    gate, "api", return_value={"statuses": [dict(context=gate.STATUS, created_at=timestamp)]}
+                ),
+                patch.object(gate, "status") as publish,
+            ):
+                gate.pending(dict(action="requested", workflow_run=run))
+                self.assertEqual(publish.called, reset)
+                if reset:
+                    self.assertEqual(publish.call_args.args[:2], (HEAD, "pending"))
+        for key, value in (("head_sha", "bad"), ("path", "other.yml"), ("event", "push")):
+            with self.assertRaises(ValueError):
+                gate.pending(dict(action="requested", workflow_run={**run, key: value}))
+
     def test_external_pr_cannot_spend_key(self):
         for event_name in ("pull_request_target", "pull_request", "push"):
             with self.subTest(event=event_name), self.assertRaises(ValueError):

@@ -197,7 +197,7 @@ def run_passed(repo, url, name, event, base, head, sha, number):
     )
 
 
-def verified(repo, pr, rounds=1):
+def verified(repo, pr):
     """Recheck the two required signals independent of a PR-supplied workflow."""
     if pr["mergeable"] is not True or pr["mergeable_state"] != "clean":
         return False
@@ -216,7 +216,7 @@ def verified(repo, pr, rounds=1):
         review
         and review["state"] == "success"
         and review["creator"]["login"] == "github-actions[bot]"
-        and review["description"] == f"{rounds} review(s) passed against {base[:12]}"
+        and review["description"] == f"1 review(s) passed against {base[:12]}"
         and run_passed(
             repo, review["target_url"], "review", "workflow_dispatch", base, head, base, pr["number"]
         )
@@ -233,30 +233,26 @@ def verified(repo, pr, rounds=1):
     )
 
 
-def try_merge(cfg, pr, path, record, *, explicit_core=False):
+def try_merge(cfg, pr, path, record):
     repo = cfg["repo"]
     number, base, head = pr["number"], pr["base"]["sha"], pr["head"]["sha"]
     uid = str(pr["user"]["id"])
-    # A core promotion needs an explicit request and both independent reviews.
-    rounds = 2 if explicit_core else 1
     if not (
-        (
-            record["stage"] == "dispatched" and record["project"] is None
-            if explicit_core
-            else cfg["auto_merge"] is True and record["stage"] == "pending-checks" and record.get("project")
-        )
+        cfg["auto_merge"] is True
+        and record["stage"] == "pending-checks"
+        and record.get("project")
         and (record["repo"], record["pr"], record["base"], record["head"], record["uid"])
         == (repo, number, base, head, uid)
         and allowed(cfg["authors"].get(uid, []), record["project"])
-        and len(record["reports"]) == rounds
-        and all(gate.report(json.dumps(r), base, head)["decision"] == "pass" for r in record["reports"])
+        and len(record["reports"]) == 1
+        and gate.report(json.dumps(record["reports"][0]), base, head)["decision"] == "pass"
     ):
         return
     if time.time() - record["created"] > 86400:
         record["stage"] = "expired"
         save(path, record)
         return
-    if not verified(repo, current(repo, pr), rounds):
+    if not verified(repo, current(repo, pr)):
         return
     current(repo, pr)
     # Require a protected, up-to-date base. GitHub also checks head at merge time.
@@ -265,20 +261,6 @@ def try_merge(cfg, pr, path, record, *, explicit_core=False):
     result = api(repo, f"/pulls/{number}/merge", "PUT", {"sha": head, "merge_method": "squash"})
     record["stage"] = "merged" if result.get("merged") is True else "merge-refused"
     save(path, record)
-
-
-def merge_reviewed_core(cfg, number, expected):
-    repo = cfg["repo"]
-    pr = api(repo, f"/pulls/{number}")
-    base = pr["base"]["sha"]
-    gate.validate_refs(number, base, expected)
-    gate.check_pr(pr, repo, base, expected)
-    gate.need(pr["number"] == number, "PR mismatch")
-    path = cfg["state"] / f"{number}-{base}-{expected}.json"
-    record = json.loads(path.read_text())
-    gate.need(record["stage"] == "dispatched", "Not awaiting core approval")
-    try_merge(cfg, pr, path, record, explicit_core=True)
-    gate.need(record["stage"] == "merged", "Matching core approval and checks required")
 
 
 def run_once(cfg):
@@ -306,7 +288,6 @@ def run_once(cfg):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True, type=Path)
-    parser.add_argument("--merge-reviewed-core", nargs=2, metavar=("PR", "HEAD_SHA"))
     args = parser.parse_args()
     os.umask(0o077)
     cfg = configuration(args.config)
@@ -318,11 +299,7 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
-        if args.merge_reviewed_core:
-            number, expected = args.merge_reviewed_core
-            merge_reviewed_core(cfg, int(number), expected)
-        else:
-            run_once(cfg)
+        run_once(cfg)
 
 
 if __name__ == "__main__":

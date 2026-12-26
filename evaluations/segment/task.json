@@ -1,7 +1,6 @@
 {
   "title": "片段听辨 · 音质与时间定位",
   "description": "完整听完一段录音，勾选听到的特征。如果有值得复查的位置，请标出其中一处的起止时间。可重复播放。",
-  "shuffle": false,
   "steps": [
     {
       "listen": ["target"],

@@ -2,7 +2,7 @@
 
 公开仓库允许外部同学通过 fork 提交 PR。GitHub 协作权限、网站访问码、服务器登录权限彼此独立。项目作者无需进入生产机器。请勿把实际音频、访问码、答案、私人路径或人员信息放入 PR、运行日志和审查意见。自动审查需要将补丁和公开接口说明交给模型，审查结果会出现在公开的 Actions 页面。
 
-普通 PR 的 CI 使用 `pull_request`。高权限审查工作流只接受仓库所有者在受保护的 `main` 发起的 `workflow_dispatch`，由节点程序自动派发或维护者手动触发。保留 GitHub 对公开仓库 [pull_request_target 的默认限制](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target)。未获授权的 PR 会显示必需的审查状态尚未报告。
+普通 PR 的 CI 使用 `pull_request`。高权限审查工作流只接受仓库所有者在受保护的 `main` 发起的 `workflow_dispatch`，由节点程序自动派发或维护者手动触发。保留 GitHub 对公开仓库 [pull_request_target 的默认限制](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target)。未获授权的 PR 保持待审。
 
 ## 提交者会看到什么
 
@@ -54,15 +54,9 @@ python3 -I ops/review.py --config "$REVIEW_CONFIG"
 
 默认关闭合并。仅在显式设置 `auto_merge` 为 JSON 布尔值 `true` 后，已批准的单项目普通文件改动才会进入等待队列。下一次调用重新检查作者授权、PR 版本、主分支保护、两个 GitHub 状态的工作流来源和运行标题中的 PR 编号及完整提交对。只有全部匹配才请求锁定 head 的 squash 合并。超过 24 小时自动停止等待。未获得来源证据时保留待处理状态。跨项目和核心改动即使双审通过，本地程序也不会自动合并。
 
-GitHub 的提交状态属于 SHA，同一个 SHA 可能用于其他 PR。团队合并必须从受信任节点进行，仅授予实际维护者写权限。外部同学通过 fork 协作。维护者不要凭页面上的绿色图标合并。节点会核对 PR 编号、两次提交版本、作者、授权、时限、状态来源和审查轮数。相同 PR 关闭后重开，在提交对和授权都没有改变时，24 小时内的匹配审查仍然有效。若变更授权或需要重审，撤销本地记录并重新派发。
+GitHub 的提交状态属于 SHA，同一个 SHA 可能用于其他 PR。受信任的 [状态重置任务](../.github/workflows/reset.yml) 在 PR 的 CI 被请求时运行，只可写入 pending，不读取候选代码或构建产物。它不覆盖本次 CI 请求之后已经派发的新审查。工作流重跑不产生 requested 事件。关闭后重开同一 PR 时若出现待审，请先核对当前提交，再按上面的步骤归档旧的节点审查记录、重新运行。代码始终由受信任的主分支审核。
 
-核心改动仅在两轮独立审查均已通过且相应 CI 完成后，由维护者或受托 Agent 通过可信副本执行，替换 PR 编号和完整提交号。
-
-```bash
-python3 -I ops/review.py --config "$REVIEW_CONFIG" --merge-reviewed-core 12 "$HEAD_SHA"
-```
-
-首次迁移时旧版工作流的标题可能缺少 PR 编号，需单独核实运行来源、实际 PR、精确提交、两轮报告和分支保护。按新版本启用控制程序后请勿混用新旧工作流与审核程序。
+仅给实际承担仓库管理职责的维护者写权限，其他成员通过 fork 协作。托管模式或核心改动均由维护者或受托 Agent 在 GitHub 核对 PR 编号、完整提交对、工作流来源、所需审查轮数和检查结果后合并。若 PR 修改 CI、测试脚本或审计规则，还要在隔离环境对照可信基线检查实际测试覆盖，禁止凭绿色图标放行。不要在生产机器运行这一类候选代码。首次迁移时旧版运行标题没有 PR 编号，请核对节点的本地记录、实际 GitHub PR 和两个完整提交号。部署后同步更新受信任安装目录中的审核程序。
 
 ## 方案 B · GitHub 托管 Codex 审查
 
