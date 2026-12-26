@@ -5,7 +5,7 @@ import sqlite3
 import unittest
 
 from server import create_app
-import test_backend
+from tests import test_backend
 
 
 class ReviewTasksTest(unittest.TestCase):

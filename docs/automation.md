@@ -11,13 +11,17 @@
 | 环节 | 执行者与依据 | 在哪里看结果 |
 | --- | --- | --- |
 | 运行测试 | GitHub 的 [ci.yml](../.github/workflows/ci.yml) 收到面向 `main` 的 PR 事件，在临时环境执行测试 | PR 的 `workbench-ci` |
-| 发现 PR | 节点的 [定时器](../ops/workbench-review.timer) 在上次服务结束约两分钟后再调用 [review.py](../ops/review.py)，另有随机延迟。每次最多处理一个新审查或一次待合并检查 | 私有记录按 PR 编号、主线提交 `base`、投稿提交 `head` 区分 |
+| 发现 PR | 节点的 [定时器](../ops/workbench-review.timer) 在上次服务结束约十分钟后再调用 [review.py](../ops/review.py)，另有随机延迟。每次最多处理一个新审查或一次待合并检查 | 私有记录按 PR 编号、主线提交 `base`、投稿提交 `head` 区分 |
 | 请求审查 | 节点使用私有授权表校验作者和范围。按 [审核规则](../audit/reviewer.md) 组装提示，调用本机已登录的 `codex exec` | 独立报告只含 `base`、`head`、`decision` 和 `findings` |
 | 发布结论 | 节点通过仓库所有者身份向 `main` 派发 [review.yml](../.github/workflows/review.yml)，使用 `local` 模式。主线的 [gate.py](../audit/gate.py) 重新取差异，核对目标提交、范围、报告格式和数量 | PR 提交上的 `workbench-review` 状态，详情指向 Actions 摘要 |
 | 决定合并 | 启用了 `auto_merge` 的节点对符合条件的单项目 PR 复核后，用 GitHub API 请求 `squash` 合并，指定审过的 `head`。其他 PR 由维护者或受托 Agent 复核并合并 | PR 显示 Merged，并产生新的主线 SHA |
 | 发布站点 | 独立的[部署程序](../ops/deploy.py)核对新主线、push CI 和变更范围，再加载私有绑定并演练 | [数据绑定与公网验收](publishing.md) |
 
 测试与模型审查可并行进行。**模型给出技术结论，主线工作流写入提交状态，合并请求由节点程序或维护者发起。** 本流程不会调用 GitHub 的人工 Approve 接口。仓库若另设人工核准要求，仍要单独满足。模型不会获取服务器登录权限或替团队授权使用录音。
+
+### 等待时间怎样估算
+
+节点配置的 `OnUnitInactiveSec=10min` 从上一次服务结束计时，两个定时器各自运行，另有少量随机延迟。首次启动和手动触发例外。一次轮询最多启动一个新审查，已有的待合并检查要等后续轮询。合并后还需要主线 CI 和独立的部署检查。请勿把十分钟当作从投稿到可访问的时限。GitHub 的 PR 和 push 测试仍按事件触发。
 
 ### 谁会被自动审查
 
