@@ -251,12 +251,8 @@ def exclusive_move(source, destination):
     require(move(-100, os.fsencode(source), -100, os.fsencode(destination), 1) == 0)
 
 
-def sync_directory(directory):
-    fd = os.open(directory, FLAGS | os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+def sync_directory(fd):
+    os.fsync(fd)
 
 
 def sync_copy(root):
@@ -280,33 +276,50 @@ def freeze(*, inbox, owner_uid, project, pr, head, destination, max_bytes):
     try:
         require(type(owner_uid) is int and owner_uid >= 0 and type(max_bytes) is int and max_bytes > 0)
         target = Path(destination)
-        require(target.is_absolute() and not os.path.lexists(target))
+        require(target.is_absolute() and target.name not in ("", ".."))
         root = os.fspath(inbox)
         require(root.startswith("/"))
-        capacity(target.parent, max_bytes)
-        stage = Path(tempfile.mkdtemp(prefix=".wb-upload-", dir=target.parent))
-        try:
-            with directory(None, parts(root[1:]), owner_uid) as base:
-                obj = request(base, owner_uid, project, pr, head)
-                with directory(base, parts(obj["data"]), owner_uid) as fd:
-                    copy_set(fd, owner_uid, stage, obj, max_bytes)
-            result = dict(
-                root=str(target),
-                **{k: v for k, v in obj.items() if k in ("version", "replace_version", "count", "digest")},
-            )
-            sync_copy(stage)
-            # All descriptors have closed. Moving the entire directory is the
-            # commit point. No post-commit cleanup or second rename is needed.
-            exclusive_move(stage, target)
-        except BaseException:
-            if stage.exists():
-                shutil.rmtree(stage)
-            raise
-        try:
-            sync_directory(target.parent)
-        except OSError:
-            raise UnconfirmedCopy("Unconfirmed private copy. Verify offline before retry.") from None
-        return result
+        # opened rejects symlinks, foreign owners, writable ancestors (except
+        # root sticky directories), and non-private target parents.
+        from ops.retention import opened
+
+        with opened(target.parent) as parent:
+            pinned = Path(f"/proc/self/fd/{parent}")
+            require(os.path.samestat(os.fstat(parent), pinned.stat()))
+            anchored = pinned / target.name
+            require(not os.path.lexists(anchored))
+            capacity(pinned, max_bytes)
+            stage = Path(tempfile.mkdtemp(prefix=".wb-upload-", dir=pinned))
+            try:
+                with directory(None, parts(root[1:]), owner_uid) as base:
+                    obj = request(base, owner_uid, project, pr, head)
+                    with directory(base, parts(obj["data"]), owner_uid) as fd:
+                        copy_set(fd, owner_uid, stage, obj, max_bytes)
+                result = dict(
+                    root=str(target),
+                    **{
+                        k: v for k, v in obj.items() if k in ("version", "replace_version", "count", "digest")
+                    },
+                )
+                sync_copy(stage)
+                # All descriptors have closed. Moving the entire directory is the
+                # commit point. No post-commit cleanup or second rename is needed.
+                original = stage.lstat()
+                exclusive_move(stage, anchored)
+            except BaseException:
+                if stage.exists():
+                    shutil.rmtree(stage)
+                raise
+            try:
+                sync_directory(parent)
+                with opened(target.parent) as again:
+                    require(os.path.samestat(os.fstat(parent), os.fstat(again)))
+                    require(
+                        os.path.samestat(original, os.stat(target.name, dir_fd=again, follow_symlinks=False))
+                    )
+            except (OSError, ValueError):
+                raise UnconfirmedCopy("Unconfirmed private copy. Verify offline before retry.") from None
+            return result
     except IntakeError:
         raise
     except (
