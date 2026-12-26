@@ -93,7 +93,10 @@ class IntakeTests(unittest.TestCase):
                 disk.return_value.f_favail = disk.return_value.f_bavail = 1000000
                 disk.return_value.f_frsize = 4096
                 setattr(disk.return_value, field, 30)
-                self.rejected()
+                with patch.object(Path, "write_bytes") as write, patch.object(tempfile, "mkdtemp") as create:
+                    self.rejected()
+                    write.assert_not_called()
+                    create.assert_not_called()
 
     def test_wave_without_filename_suffix(self):
         self.wav = self.wav.rename(self.audio / "voice")
