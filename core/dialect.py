@@ -27,9 +27,10 @@ def expected(region, n):
     return f"m2_{short}_p{n - 70:03}", TURING if n <= 88 else PAIRED, PAIRED_LAYOUT
 
 
-def validate_sequence(slug, items):
-    if len(items) == 3:
-        check([i["question_template"] for i in items] == [SINGLE, TURING, PAIRED], "请按顺序提供三种演示题")
+def validate_sequence(slug, items, *, demo=False):
+    if demo:
+        expected_demo = [(f"demo-{i}", t) for i, t in enumerate((SINGLE, TURING, PAIRED))]
+        check([(i["id"], i["question_template"]) for i in items] == expected_demo, "请按顺序提供三种演示题")
         return
     check(len(items) == 100, "正式方言评测需要完整的 100 题")
     for n, item in enumerate(items, 1):
@@ -108,6 +109,10 @@ def save(steps, tracks, state, data):
         timing[key] = value
     check(timing["listen_ms"] <= timing["elapsed_ms"], "播放时长超出本题总时长")
     updated = advance(steps, tracks, state, payload)
+    # A completed track must account for at least its duration minus per-track
+    # timer jitter. This checks consistency, not whether a person was listening.
+    minimum = sum(max(1, round(t["duration"] * 1000) - 150) for t in tracks if t["id"] in updated["heard"])
+    check(timing["listen_ms"] >= minimum, "已听记录与播放时长不符，请重新播放")
     values = payload["values"]
     if values.get("defect_tags"):
         check(

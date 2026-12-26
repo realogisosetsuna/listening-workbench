@@ -194,7 +194,7 @@ window.createDialectStudy = function ({ el, button, writable, dev }) {
 
   // Track foreground engagement, capping idle gaps and excluding time away.
   // Listening time is actual media progression at normal speed, including replays.
-  function clock(row) {
+  function clock(row, save) {
     let elapsed = row.view.elapsed_ms,
       listened = row.view.listen_ms;
     let last = performance.now(),
@@ -217,6 +217,7 @@ window.createDialectStudy = function ({ el, button, writable, dev }) {
       add(ms) {
         tick();
         listened += ms;
+        save();
       },
       restore(old) {
         elapsed = Math.max(elapsed, old.elapsed_ms || 0);
@@ -246,9 +247,9 @@ window.createDialectStudy = function ({ el, button, writable, dev }) {
     controls.append(btn, progress, time);
     box.append(controls);
     let previous = 0;
-    const update = () => {
+    const update = (leaving = false) => {
       const now = player.currentTime;
-      if (now > previous && !player.seeking && !document.hidden && !row.view.done) {
+      if (now > previous && !player.seeking && (!document.hidden || leaving === true) && !row.view.done) {
         row.clock.add((now - previous) * 1000);
       }
       previous = now;
@@ -258,6 +259,19 @@ window.createDialectStudy = function ({ el, button, writable, dev }) {
       btn.setAttribute('aria-label', btn.textContent.slice(2) + track.label);
       time.textContent = now.toFixed(1) + ' / ' + track.duration.toFixed(1) + ' s';
     };
+    function suspend() {
+      player.pause();
+      update(true);
+    }
+    const options = { signal: row.abort.signal };
+    document.addEventListener(
+      'visibilitychange',
+      () => {
+        if (document.hidden) suspend();
+      },
+      options
+    );
+    window.addEventListener('pagehide', suspend, options);
     player.addEventListener('seeking', () => {
       previous = player.currentTime;
     });

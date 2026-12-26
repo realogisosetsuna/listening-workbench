@@ -239,7 +239,8 @@ window.createProjects = function ({
                   headphones_confirmed: true,
                 }),
               });
-              if (serial === loadSerial && !state.sessionInvalid) await load(project, project.resume || 1);
+              if (serial === loadSerial && !state.sessionInvalid)
+                await load(project, project.resume || 1, false, serial);
             } finally {
               $('welcome').inert = false;
               state.busy = false;
@@ -253,8 +254,7 @@ window.createProjects = function ({
     await load(project, project.resume || 1);
   }
 
-  async function load(project, number, discardLocal = false) {
-    const serial = ++loadSerial;
+  async function load(project, number, discardLocal = false, serial = ++loadSerial) {
     const view = await api(path(project) + '/items/' + number);
     if (serial !== loadSerial || state.sessionInvalid) return;
     if (view.version !== project.version) throw new Error('任务版本已更新，请返回大厅后重试。');
@@ -297,7 +297,9 @@ window.createProjects = function ({
     status('');
     notice('');
     if (view.renderer === 'dialect') {
-      row.clock = study.clock(row);
+      row.clock = study.clock(row, () => {
+        if (canEdit(row)) changed(row);
+      });
       study.question(row, (number) => {
         if (!live(row) || number === row.view.number) return;
         guarded(async () => {
@@ -393,14 +395,25 @@ window.createProjects = function ({
         }
       }
       player.addEventListener('error', unavailable);
+      if (row.clock)
+        player.addEventListener('pause', () => {
+          if (canEdit(row) && row.dirty && !player.ended) schedule(row, 50);
+        });
       player.addEventListener('play', () => {
-        if (!live(row) || player.paused || state.busy) return player.pause();
+        if (!live(row) || player.paused || state.busy || (row.clock && document.hidden))
+          return player.pause();
         pause(player);
         box.classList.add('playing');
       });
       player.addEventListener('pause', () => box.classList.remove('playing'));
       player.addEventListener('ended', () => {
-        if (!live(row) || row.heard.has(track.id) || state.busy) return;
+        if (
+          !live(row) ||
+          row.heard.has(track.id) ||
+          state.busy ||
+          (row.clock && (document.hidden || row.conflict))
+        )
+          return;
         if (!listened(player)) {
           badge.textContent = '有跳过的片段，请完整重听';
           return;
@@ -506,7 +519,9 @@ window.createProjects = function ({
     );
     const useServer = button('采用服务器记录', () => discard(row));
     alert.replaceChildren('其他窗口已保存新内容。请核对记录后选择需要保留的版本。', compare, useServer);
-    if (remote.version === saved.version && !remote.done && remote.step_index === saved.step) {
+    // Do not union two independent listening histories into a single timed attempt.
+    const compatible = !row.clock || same([...remote.heard].sort(), [...saved.heard].sort());
+    if (compatible && remote.version === saved.version && !remote.done && remote.step_index === saved.step) {
       alert.append(
         button('用本次编辑覆盖草稿', () => {
           if (!live(row) || state.busy) return;

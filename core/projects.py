@@ -165,10 +165,29 @@ def load_project(code, slug, binding):
             ids.add(obj["id"])
             items.append(obj)
     check(items, f"{slug} 没有可用题目")
+    identity = {}
     if study:
-        dialect.validate_sequence(slug, items)
-    fingerprint = hashlib.sha256(encode([task, items, components]).encode()).hexdigest()
+        demo = len(items) == 3 and binding["version"] == "demo-v1" and "WORKBENCH_RELEASE" not in os.environ
+        dialect.validate_sequence(slug, items, demo=demo)
+        if not demo:
+            release = json.loads(read_beneath(root, "release.json", 4096))
+            check(
+                isinstance(release, dict)
+                and release.keys() == {"digest"}
+                and isinstance(release["digest"], str)
+                and re.fullmatch(r"[0-9a-f]{64}", release["digest"]),
+                "方言听评数据版本摘要无效",
+            )
+            # Compare the declared release and actual manifest independently at scoring time.
+            identity = dict(
+                release_digest=release["digest"], content_digest=hashlib.sha256(manifest).hexdigest()
+            )
+    fingerprint_parts = [task, items, components]
+    if identity:
+        fingerprint_parts.append(identity)
+    fingerprint = hashlib.sha256(encode(fingerprint_parts).encode()).hexdigest()
     return {
+        "identity": identity,
         "id": slug,
         "task": task,
         "components": components,
@@ -316,6 +335,17 @@ def install(app, *, runtime, code, connect, transaction, access, role, actor, bo
     def lookup(slug, number):
         project = authorized(slug)
         require(1 <= number <= len(project["items"]), "item_missing", "题目不存在", 404)
+        if project["renderer"] == "dialect" and role() == "annotator":
+            # Enrollment and completed answers are immutable for this project version.
+            key = slug, project["version"], actor()
+            with closing(connect()) as db:
+                require(proficiency(db, key), "enrollment_required", "请先确认方言背景与耳机", 403)
+                completed = db.execute(
+                    """SELECT count(*) FROM project_answers
+                       WHERE project=? AND version=? AND actor=? AND done=1 AND number>=1 AND number<?""",
+                    (*key, number),
+                ).fetchone()[0]
+                require(completed == number - 1, "prior_items_required", "请先完成之前的题目", 403)
         return project, present(project, number, actor())
 
     @app.get("/api/projects/<slug>/items/<int:number>/audio/<token>")
@@ -408,8 +438,6 @@ def install(app, *, runtime, code, connect, transaction, access, role, actor, bo
                 )
                 if request.method != "PUT":
                     return jsonify(view())
-                if study and role() == "annotator":
-                    require(proficiency(db, key[:3]), "enrollment_required", "请先确认方言背景与耳机", 403)
                 if data["revision"] != revision:
                     return jsonify(
                         error="revision_conflict", message="其他窗口已保存修改，请重新载入", current=view()
@@ -420,7 +448,15 @@ def install(app, *, runtime, code, connect, transaction, access, role, actor, bo
                 except ValueError as exc:
                     require(False, "invalid_answer", str(exc))
                 revision += 1
-                track_map = [{"id": t["token"], "source": t["id"], "role": t["role"]} for t in sources]
+                track_map = [
+                    {
+                        "id": t["token"],
+                        "source": t["id"],
+                        "role": t["role"],
+                        **({"sha256": t["sha"]} if study else {}),
+                    }
+                    for t in sources
+                ]
                 db.execute(
                     """INSERT INTO project_answers
                               (project,version,actor,number,item,reviewer,role,revision,state,track_map,done,updated_at)
@@ -483,6 +519,6 @@ def install(app, *, runtime, code, connect, transaction, access, role, actor, bo
                 answer["headphones_confirmed"] = answer["native_proficiency"] is not None
             else:
                 answer.pop("native_proficiency")
-        response = jsonify(project=slug, version=project["version"], answers=answers)
+        response = jsonify(project=slug, version=project["version"], answers=answers, **project["identity"])
         response.headers["Content-Disposition"] = f'attachment; filename="{slug}-{project["version"]}.json"'
         return response

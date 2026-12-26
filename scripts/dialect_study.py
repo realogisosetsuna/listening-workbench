@@ -47,12 +47,19 @@ def write(path, data):
         f.write(data)
 
 
-def import_questions(pkg, region, target):
-    doc = json.loads(read_beneath(pkg, f"manifests/volunteer_blind/{region}_blind_questions.json", 8 << 20))
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def import_questions(pkg, region, target=None):
+    # Only the trusted offline adapter can access the whole package. Do not import
+    # or execute the grading script, decode the key, or copy either into the release.
+    blind = read_beneath(pkg, f"manifests/volunteer_blind/{region}_blind_questions.json", 8 << 20)
+    doc = json.loads(blind)
     check(doc["schema_version"] == "1.0" and doc["dialect"] == region, "题单版本或方言不匹配")
     first, second = doc["module1_questions"], doc["module2_questions"]
     check(len(first) == 70 and len(second) == 30, "题量不符")
-    durations = {}
+    durations, hashes = {}, {}
     rows = []
     for n, q in enumerate(first + second, 1):
         qid, template, layout = expected(region, n)
@@ -86,12 +93,29 @@ def import_questions(pkg, region, target):
                 params, _ = pcm(raw)
                 check(params.framerate == 24000 and params.nchannels == 1, "音频需为 24 kHz 单声道")
                 durations[name] = params.nframes / params.framerate
-                write(target / name, raw)
+                hashes[name] = sha(raw)
+                if target is not None:
+                    write(target / name, raw)
             check(abs(durations[name] - duration) <= 0.01, "音频时长与题单不符")
             tracks.append(dict(id=key, role=role, path=name))
         rows.append(dict(id=qid, question_template=template, target_text=q["target_text"], tracks=tracks))
-    write(target / "manifest.jsonl", "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows).encode())
-    return len(durations)
+    manifest = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows).encode()
+    evidence = dict(
+        blind_sha256=sha(blind),
+        answers_sha256=sha(
+            read_beneath(pkg, f"manifests/admin_answer_key/{region}_answer_key.json", 8 << 20)
+        ),
+        scorer_sha256=sha(read_beneath(pkg, "scripts/score_responses_reference.py", 1 << 20)),
+        content_digest=sha(manifest),
+    )
+    # The manifest fixes question IDs, target text, templates and track positions.
+    # Bind ordered WAV bytes too, so replacing files under unchanged names is detected.
+    ordered = [[hashes[t["path"]] for t in item["tracks"]] for item in rows]
+    digest = sha(json.dumps([evidence, ordered], sort_keys=True, separators=(",", ":")).encode())
+    if target is not None:
+        write(target / "manifest.jsonl", manifest)
+        write(target / "release.json", json.dumps(dict(digest=digest)).encode())
+    return dict(evidence, release_digest=digest), rows, durations, hashes
 
 
 def prepare(pkg, out):
@@ -100,11 +124,12 @@ def prepare(pkg, out):
         for region in CODES:
             target = ready / region
             target.mkdir(mode=0o700)
-            counts[region] = import_questions(pkg.resolve(strict=True), region, target)
+            _, _, durations, _ = import_questions(pkg.resolve(strict=True), region, target)
+            counts[region] = len(durations)
     return counts
 
 
-def submission(region, version, reviewer, rows):
+def submission(region, version, reviewer, rows, items, durations, hashes):
     """Revalidate locked answers against the same contract used for submission."""
     check(text(reviewer, 64), "参与者代号无效")
     responses = []
@@ -118,11 +143,13 @@ def submission(region, version, reviewer, rows):
         tracks = row["track_map"]
         check([(t["source"], t["role"]) for t in tracks] == layout, "播放顺序与盲测题单不符")
         check(len({t["id"] for t in tracks}) == len(tracks), "音轨身份重复")
+        paths = [t["path"] for t in items[n - 1]["tracks"]]
+        check([t["sha256"] for t in tracks] == [hashes[path] for path in paths], "音频内容或 A/B 顺序不匹配")
         state = row["state"]
         timings = {k: state[k] for k in ("elapsed_ms", "listen_ms")}
         result = dialect.save(
             dialect.steps_for(template),
-            [dict(t, duration=0) for t in tracks],
+            [dict(t, duration=durations[path]) for t, path in zip(tracks, paths, strict=True)],
             dict(index=0, heard=[], locked={}, draft={}),
             dict(values=state["locked"], heard=state["heard"], confirm=True, **timings),
         )
@@ -146,17 +173,24 @@ def submission(region, version, reviewer, rows):
     )
 
 
-def export(files, out):
+def export(files, out, pkg):
     """One snapshot per dialect, one JSON per complete eligible participant."""
-    seen = set()
+    audit = dict(dialects={}, responses={})
     count = skipped = 0
     with destination(out) as ready:
         for file in files:
-            doc = json.loads(file.read_text(encoding="utf-8"))
+            raw = file.read_bytes()
+            doc = json.loads(raw)
             project, version = doc["project"], doc["version"]
             check(project in dialect.PROJECTS and identifier(version), "不是方言听测项目或版本无效")
-            check(project not in seen, "每种方言只能提供一份版本快照")
-            seen.add(project)
+            region = project.removeprefix("dialect-")
+            check(region not in audit["dialects"], "每种方言只能提供一份版本快照")
+            evidence, items, durations, hashes = import_questions(pkg.resolve(strict=True), region)
+            for key in ("release_digest", "content_digest"):
+                check(evidence[key] == doc.get(key), "评分包、题单或音频与发布批次不符")
+            scorer = evidence.pop("scorer_sha256")
+            check(audit.setdefault("scorer_sha256", scorer) == scorer, "评分脚本已发生变化")
+            audit["dialects"][region] = dict(evidence, version=version, export_sha256=sha(raw))
             groups = defaultdict(list)
             for row in doc["answers"]:
                 if row["role"] == "annotator":
@@ -174,9 +208,13 @@ def export(files, out):
                 ):
                     skipped += 1
                     continue
-                sub = submission(project.removeprefix("dialect-"), version, reviewer, rows)
-                write(ready / (sub["submission_id"] + ".json"), json.dumps(sub, ensure_ascii=False).encode())
+                sub = submission(region, version, reviewer, rows, items, durations, hashes)
+                name = sub["submission_id"] + ".json"
+                data = json.dumps(sub, ensure_ascii=False).encode()
+                write(ready / name, data)
+                audit["responses"][name] = sha(data)
                 count += 1
+        write(ready / "audit.txt", json.dumps(audit, indent=2, sort_keys=True).encode())
     return {"complete": count, "incomplete_or_ineligible": skipped}
 
 
@@ -184,17 +222,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     load = commands.add_parser("prepare", help="Copy only referenced WAVs and volunteer questions")
-    load.add_argument("--pkg-root", required=True, type=Path)
     convert = commands.add_parser("export", help="Prepare complete volunteer submissions for scoring")
     convert.add_argument("files", nargs="+", type=Path)
     for command in (load, convert):
+        command.add_argument("--pkg-root", required=True, type=Path)
         command.add_argument(
             "--out", type=Path, required=True, help="New private directory outside the repository"
         )
     args = parser.parse_args()
     try:
         result = (
-            prepare(args.pkg_root, args.out) if args.command == "prepare" else export(args.files, args.out)
+            prepare(args.pkg_root, args.out)
+            if args.command == "prepare"
+            else export(args.files, args.out, args.pkg_root)
         )
     except (KeyError, ValueError, TypeError, OSError, IndexError, AttributeError, OverflowError) as error:
         # Do not print identities, target text or paths from private input.

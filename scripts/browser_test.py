@@ -37,6 +37,11 @@ def dialect_checks(page, base):
     page.check("[value=native_daily_speaker]")
     expect(go).to_be_disabled()
     page.check("[name=headphones_confirmed]")
+    unavailable = "**/api/projects/dialect-shanghai/items/1"
+    page.route(unavailable, lambda route: route.fulfill(status=400, json={"message": "模拟加载失败"}))
+    go.click()
+    expect(page.locator("#project-welcome .error-text")).to_have_text("模拟加载失败")
+    page.unroute(unavailable)
     go.click()
 
     def answer(key, value):
@@ -61,6 +66,18 @@ def dialect_checks(page, base):
     }""")
     expect(page.locator(".project-track").first).to_contain_text("有跳过")
     expect(submit).to_be_disabled()
+    # A hidden tab pauses even if the media is still playing.
+    players.first.evaluate("""async p => {
+      await p.play();
+      Object.defineProperty(document, "hidden", {configurable:true, value:true});
+      document.dispatchEvent(new Event("visibilitychange"));
+    }""")
+    expect(players.first).to_have_js_property("paused", True)
+    expect(submit).to_be_disabled()
+    page.evaluate("""() => {
+      delete document.hidden;
+      document.dispatchEvent(new Event("visibilitychange"));
+    }""")
     play(0, 2)
     expect(answer("naturalness", 3)).to_be_disabled()
     play(1, 2)
@@ -79,6 +96,15 @@ def dialect_checks(page, base):
     expect(page.locator("#project-status")).to_contain_text("同步")
     page.reload()
     expect(answer("word_accuracy", "B_dialect_equiv")).to_be_checked()
+    url = base + "/api/projects/dialect-shanghai/items/1"
+    before = page.request.get(url).json()["listen_ms"]
+    page.locator(".study-transport button").first.click()
+    expect(page.locator(".study-transport progress").first).to_have_attribute("value", re.compile(r"^0\.[1-9]"))
+    players.first.evaluate("p => p.pause()")
+    expect(page.locator("#project-status")).to_contain_text("草稿已保存")
+    page.reload()
+    expect(answer("word_accuracy", "B_dialect_equiv")).to_be_checked()
+    assert page.request.get(url).json()["listen_ms"] > before
     expect(answer("naturalness", 4)).to_be_checked()
     answer("dialect_authenticity", 5).check()
     answer("speaker_similarity", 4).check()

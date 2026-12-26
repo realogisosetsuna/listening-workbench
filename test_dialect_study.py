@@ -13,7 +13,13 @@ import server
 def sample_pack(root):
     sample = root / "sample.wav"
     run.sample(sample, 440)
+    other = root / "other.wav"
+    run.sample(other, 330)
+    (root / "scripts").mkdir()
+    (root / "scripts/score_responses_reference.py").write_text("# test input, not executed")
+    (root / "manifests/admin_answer_key").mkdir(parents=True)
     for name, short in study.CODES.items():
+        run.write(root / f"manifests/admin_answer_key/{name}_answer_key.json", {"fixture": 1})
         audio = f"audio/{name}"
         ref = f"{audio}/refs/ref_{short}_001.wav"
         rows = []
@@ -41,7 +47,7 @@ def sample_pack(root):
                 if key in q:
                     path = root / q[key]
                     path.parent.mkdir(exist_ok=True, parents=True)
-                    path.write_bytes(sample.read_bytes())
+                    path.write_bytes((other if key == "audio_B" else sample).read_bytes())
         dest = root / "manifests" / "volunteer_blind" / f"{name}_blind_questions.json"
         dest.parent.mkdir(exist_ok=True, parents=True)
         run.write(
@@ -69,14 +75,15 @@ def submit_sample(app, codes, region, answer, version="demo-v1"):
     for n in range(1, 101):
         url = f"{base}/items/{n}"
         item = c.get(url).json
+        listen = sum(round(t["duration"] * 1000) for t in item["tracks"])
         data = dict(
             version=version,
             revision=0,
             heard=[t["id"] for t in item["tracks"]],
             confirm=True,
             values=answer(n),
-            listen_ms=2500,
-            elapsed_ms=9900,
+            listen_ms=listen,
+            elapsed_ms=max(listen + 2000, 9900),
         )
         if not c.put(url, json=data).json.get("done"):
             raise AssertionError(f"Question {n} failed")
@@ -118,6 +125,8 @@ class StudyTest(unittest.TestCase):
         self.assertEqual(counts, {k: 131 for k in study.CODES})
         source = self.ready / "shanghai"
         self.assertNotIn("unrelated", (source / "manifest.jsonl").read_text())
+        self.assertEqual(set(json.loads((source / "release.json").read_text())), {"digest"})
+        self.assertEqual(len(list(source.iterdir())), 131 + 2)
         self.assertTrue(
             all(not f.is_symlink() and not f.stat().st_mode & 0o077 for f in self.ready.rglob("*"))
         )
@@ -131,18 +140,55 @@ class StudyTest(unittest.TestCase):
         file = self.root / "export.json"
         out = self.root / "scoring"
         run.write(file, doc)
-        self.assertEqual(study.export([file], out), {"complete": 1, "incomplete_or_ineligible": 1})
-        sub = json.loads(next(out.glob("*.json")).read_text())
+        self.assertEqual(study.export([file], out, self.root), {"complete": 1, "incomplete_or_ineligible": 1})
+        sub_file = next(out.glob("*.json"))
+        audit = json.loads((out / "audit.txt").read_text())
+        self.assertEqual(audit["responses"], {sub_file.name: study.sha(sub_file.read_bytes())})
+        self.assertEqual(audit["dialects"]["shanghai"]["export_sha256"], study.sha(file.read_bytes()))
+        sub = json.loads(sub_file.read_text())
         self.assertEqual(sub["total_elapsed_sec"], 990)
         self.assertEqual(sub["module1_responses"][69]["defect_tags"], [])
         self.assertEqual(sub["module2_responses"][17]["cmos_preference"], -1)
         self.assertEqual(sub["module2_responses"][18]["cmos_preference"], 2)
         self.assertNotIn("track_map", str(sub))
         with self.assertRaises(ValueError):
-            study.export([file], out)
+            study.export([file], out, self.root)
         with self.assertRaises(ValueError):
-            study.export([file, file], self.root / "another")
+            study.export([file, file], self.root / "another", self.root)
+        # Same names, same durations, distinct samples. Changing either the source
+        # files or the order actually presented online must prevent scoring.
+        stem = self.root / "audio/shanghai/module2_paired"
+        a, b = [stem / f"m2_sh_p001_{side}.wav" for side in ("A", "B")]
+        raw_a, raw_b = a.read_bytes(), b.read_bytes()
+        self.assertNotEqual(raw_a, raw_b)
+        self.assertEqual(len(raw_a), len(raw_b))
+        a.write_bytes(raw_b)
+        b.write_bytes(raw_a)
+        with self.assertRaisesRegex(ValueError, "批次"):
+            study.export([file], self.root / "other-pack", self.root)
+        a.write_bytes(raw_a)
+        b.write_bytes(raw_b)
+        for changed in (
+            "manifests/admin_answer_key/shanghai_answer_key.json",
+            "scripts/score_responses_reference.py",
+            "manifests/volunteer_blind/shanghai_blind_questions.json",
+        ):
+            path = self.root / changed
+            original = path.read_bytes()
+            path.write_bytes(original + b" ")
+            with self.assertRaisesRegex(ValueError, "批次"):
+                study.export([file], self.root / "changed", self.root)
+            self.assertFalse((self.root / "changed").exists())
+            path.write_bytes(original)
+        run.write(file, dict(doc, content_digest="0" * 64))
+        with self.assertRaisesRegex(ValueError, "批次"):
+            study.export([file], self.root / "stale-manifest", self.root)
+        _, left, right = answers[70]["track_map"]
+        left["sha256"], right["sha256"] = right["sha256"], left["sha256"]
+        run.write(file, doc)
+        with self.assertRaisesRegex(ValueError, "A/B"):
+            study.export([file], self.root / "swapped", self.root)
         answers[70]["track_map"].reverse()
         run.write(file, doc)
         with self.assertRaises(ValueError):
-            study.export([file], self.root / "wrong-order")
+            study.export([file], self.root / "wrong-order", self.root)

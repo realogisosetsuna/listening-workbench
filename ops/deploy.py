@@ -153,11 +153,20 @@ def counts(db):
 def client(port):
     opener = build_opener(ProxyHandler({}), HTTPCookieProcessor(http.cookiejar.CookieJar()))
 
-    def fetch(path, body=None, binary=False):
+    token = None
+
+    def fetch(path, body=None, binary=False, method=None):
+        nonlocal token
         data = None if body is None else json.dumps(body).encode()
-        req = Request(f"http://127.0.0.1:{port}" + path, data, {"Content-Type": "application/json"})
+        headers = {"Content-Type": "application/json"}
+        if token and method == "PUT":
+            headers["X-Workbench-Session"] = token
+        req = Request(f"http://127.0.0.1:{port}" + path, data, headers, method=method)
         with opener.open(req, timeout=15) as response:
-            return response.read(32) if binary else json.load(response)
+            result = response.read(32) if binary else json.load(response)
+            if path == "/api/login":
+                token = result.get("client_session_token")
+            return result
 
     return fetch
 
@@ -203,11 +212,23 @@ def rehearse(config, cfg, release):
             try:
                 fetch = healthy(cfg["stage_port"], release.name, proc)
                 regions, projects, seen = set(), set(), set()
+                rehearsal_id = "preflight-" + secrets.token_hex(8)
                 for code in credentials["codes"]:
-                    info = fetch("/api/login", {"reviewer": "preflight", "passcode": code["passcode"]})
+                    info = fetch("/api/login", {"reviewer": rehearsal_id, "passcode": code["passcode"]})
                     require(info["role"] == code["role"], "Login role mismatch")
                     seen.add(info["role"])
                     for project in fetch("/api/projects")["projects"]:
+                        # This service runs only against the disposable database snapshot.
+                        if project["renderer"] == "dialect" and info["role"] == "annotator":
+                            fetch(
+                                f"/api/projects/{project['id']}/enrollment",
+                                {
+                                    "version": project["version"],
+                                    "native_proficiency": "native_daily_speaker",
+                                    "headphones_confirmed": True,
+                                },
+                                method="PUT",
+                            )
                         if project["id"] not in projects:
                             item = fetch(f"/api/projects/{project['id']}/items/1")
                             require(
