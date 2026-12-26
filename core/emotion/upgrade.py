@@ -4,7 +4,7 @@ import json
 import secrets
 from datetime import datetime, timezone
 
-from emotion_review import COMPARISON, RATING, task_order
+from .review import COMPARISON, RATING, task_order
 
 PREVIOUS = "c8f6ad975984987e459f3a9d"
 RELEASE = "4890bd4cef353de5d5d157b1"

@@ -31,8 +31,8 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 from transcript_supplements import import_supplements
 from review_tasks import select_reviews
 from core.settings import roots_for
-import emotion_audio
-import emotion_review as emotion
+from core.emotion import audio as emotion_audio
+from core.emotion import review as emotion
 
 CODE = Path(__file__).resolve().parent
 DEFAULT_RUNTIME = Path(os.environ.get("WORKBENCH_RUNTIME", CODE / "runtime"))
@@ -778,7 +778,7 @@ def create_app(
         )
 
     # Extend the known emotion package once, then publish any previously absent seeds.
-    from emotion_upgrade import upgrade_existing
+    from core.emotion.upgrade import upgrade_existing
 
     with (runtime / ".init.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)

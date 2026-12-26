@@ -7,7 +7,7 @@ import unittest
 import wave
 from pathlib import Path
 
-import emotion_review as emotion
+from core.emotion import review as emotion
 from server import create_app
 
 

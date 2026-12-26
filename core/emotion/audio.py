@@ -1,7 +1,7 @@
 """Serve the frozen emotion pack at original sample rate, with verified lossless delivery copies.
 
 Build once with:
-    python emotion_audio.py --release /path/to/release
+    python -m core.emotion.audio --release /path/to/release
 """
 
 import argparse

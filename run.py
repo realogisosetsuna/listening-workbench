@@ -13,7 +13,7 @@ import wave
 
 from core.contract import validate_task
 from core.dialect import SINGLE, TURING, PAIRED
-import emotion_review
+from core.emotion import review as emotion_review
 
 HERE = Path(__file__).resolve().parent
 ROLES = ("developer", "annotator", "listener")

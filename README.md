@@ -70,8 +70,8 @@ python scripts/check_public.py
 | [server.py](server.py) · [static/](static/) | Flask 和 Waitress 入口，三类访问码、任务大厅、方言与情感评测 |
 | [core/](core/) | 项目绑定、盲测顺序、条件校验、沙箱、按版本保存与导出 |
 | [evaluations/](evaluations/) | 每个项目的公开任务定义和可选自定义作答区 |
-| [emotion_review.py](emotion_review.py) · [emotion_audio.py](emotion_audio.py) | 已有两阶段情感评测及原采样率播放 |
-| [run.py](run.py) · [scripts/](scripts/) · [tests/](tests/) · `test_*.py` | 本地演示、公开文件检查、浏览器和接口回归 |
+| [core/emotion/](core/emotion/) | 已有两阶段情感评测及原采样率播放 |
+| [run.py](run.py) · [scripts/](scripts/) · [tests/](tests/) | 本地演示、公开文件检查、浏览器和接口回归 |
 | [audit/](audit/) · [.github/workflows/](.github/workflows/) | Codex 审核规范与 GitHub 自动化 |
 | [ops/](ops/) | 独立安装的审核、部署和服务启动程序 |
 
