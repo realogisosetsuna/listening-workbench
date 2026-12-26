@@ -174,7 +174,11 @@ def _size(fd, device, temporary, top):
                 os.close(child)
         else:
             require(stat.S_ISREG(st.st_mode) and st.st_nlink == 1)
-            require(temporary or top and name == "manifest.jsonl" or name.lower().endswith(".wav"))
+            if not (temporary or top and name == "manifest.jsonl" or name.lower().endswith(".wav")):
+                with os.fdopen(os.open(name, FLAGS, dir_fd=fd), "rb") as stream:
+                    require(stable(st, os.fstat(stream.fileno())))
+                    header = stream.read(12)
+                    require(header[:4] == b"RIFF" and header[8:] == b"WAVE")
             total += st.st_size
             require(stable(st, os.stat(name, dir_fd=fd, follow_symlinks=False)))
     require(stable(before, os.fstat(fd)))

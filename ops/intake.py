@@ -159,6 +159,12 @@ def copy_set(fd, uid, target, obj, budget):
     (target / "manifest.jsonl").write_bytes(data)
     digest = hashlib.sha256(data)
     available = budget - len(data)
+    folders_used = set()
+    # The trusted caller serializes reservations. Budget for worst-case block
+    # rounding, directory metadata and a separate free-inode margin.
+    disk = os.statvfs(target)
+    require(disk.f_favail >= 24000)
+    require(disk.f_bavail * disk.f_frsize > budget + 48000 * max(4096, disk.f_frsize))
     count = references = playback_bytes = 0
     seen = {}
     for line in io.BytesIO(data):
@@ -175,7 +181,8 @@ def copy_set(fd, uid, target, obj, budget):
             path = track["path"]
             if path not in seen:
                 *folders, filename = parts(path)
-                require(filename.lower().endswith(".wav"))
+                folders_used.update(tuple(folders[:n]) for n in range(1, len(folders) + 1))
+                require(len(folders_used) <= 2048)
                 with directory(fd, folders, uid) if folders else nullcontext(fd) as parent:
                     wav = read(parent, filename, uid, min(LIMIT, available))
                 require(wav[:4] == b"RIFF" and wav[8:12] == b"WAVE")
