@@ -70,6 +70,23 @@ class IntakeTests(unittest.TestCase):
         self.assertNotIn(str(self.target.parent), str(error.exception))
         self.assertEqual(before, set(self.target.parent.iterdir()))
 
+    def test_commit_preserves_a_racing_empty_directory(self):
+        original = intake.exclusive_move
+        competing = []
+
+        def compete(source, dest):
+            dest.mkdir()
+            competing.append(dest.stat())
+            original(source, dest)
+
+        with patch.object(intake, "exclusive_move", compete), self.assertRaises(intake.IntakeError):
+            intake.freeze(**self.args)
+        self.assertTrue(os.path.samestat(self.target.stat(), competing[0]))
+        self.assertEqual(list(self.target.iterdir()), [])
+        self.target.rmdir()
+        with patch.object(intake.shutil, "rmtree", side_effect=AssertionError("post-commit cleanup")):
+            self.assertEqual(intake.freeze(**self.args)["count"], 1)
+
     def test_frozen_copy_and_repeated_reference(self):
         (self.root / "private.txt").write_text("ignored")
         digest = self.bind()
@@ -137,6 +154,39 @@ class IntakeTests(unittest.TestCase):
                 self.rejected()
             acl(self.wav, service)
             self.assertEqual(intake.freeze(**self.args)["count"], 1)
+
+    @unittest.skipUnless(os.geteuid() == 0, "requires an isolated multi-UID Linux test container")
+    def test_cross_account_kernel_access(self):
+        # Run only in a disposable Unix test environment with multiple UIDs.
+        # The reader drops all groups and both real and effective IDs.
+        uid, service = 61001, 61002
+        inbox = self.args["inbox"]
+        base = inbox.parent
+        base.chmod(0o711)
+        out = base / "service"
+        out.mkdir(mode=0o700)
+        os.chown(out, service, service)
+        for p in (inbox, self.request, self.root, self.audio, self.manifest, self.wav):
+            os.chown(p, uid, uid)
+            acl(p, service)
+        acl(inbox, service, default=True)
+        for extra in (True, False):
+            acl(self.wav, *([service, service + 1] if extra else [service]))
+            target = out / "data"
+            pid = os.fork()
+            if not pid:
+                try:
+                    os.setgroups([])
+                    os.setgid(service)
+                    os.setuid(service)
+                    intake.freeze(**dict(self.args, owner_uid=uid, destination=target))
+                except intake.IntakeError:
+                    os._exit(1)
+                except BaseException:
+                    os._exit(2)
+                os._exit(0)
+            self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), int(extra))
+            self.assertEqual(target.exists(), not extra)
 
     def test_bad_paths_links_permissions_and_fifo(self):
         for path in ["../a.wav", "/audio/a.wav", "音频//a.WAV", "音频/./a.WAV", "音频/../音频/a.WAV"]:

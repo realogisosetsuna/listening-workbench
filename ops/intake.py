@@ -5,6 +5,7 @@ validate question semantics and media on the frozen copy before activation.
 """
 
 from contextlib import contextmanager, nullcontext
+import ctypes
 import errno
 import hashlib
 import io
@@ -12,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import struct
 import tempfile
@@ -37,6 +39,7 @@ def require(condition):
 
 def parts(relative):
     require(isinstance(relative, str) and "\\" not in relative and "\x00" not in relative)
+    require(all(ord(c) >= 32 and ord(c) != 127 for c in relative))
     relative.encode("utf-8")  # Reject escaped surrogate spellings of a filename.
     items = relative.split("/")
     require(len(items) <= 16 and all(i not in ("", ".", "..") for i in items))
@@ -57,7 +60,7 @@ def reader(node, info, *, default=False):
     _, (_, perm, uid), group, mask, other = entries
     expected = 5 if stat.S_ISDIR(info.st_mode) else 4
     require(group[1] == other[1] == 0 and mask[1] == expected and perm in (expected, 5))
-    require(uid != info.st_uid)
+    require(uid != info.st_uid and uid < 2**32 - 1)
     return uid
 
 
@@ -80,7 +83,13 @@ def directory(parent, names, uid):
             child = os.open(name, TRAVERSE if ancestor else FLAGS | os.O_DIRECTORY, dir_fd=fd)
             os.close(fd)
             fd = child
-            if not ancestor:
+            if ancestor:
+                st = os.fstat(fd)
+                require(
+                    st.st_uid in (0, uid)
+                    and (not st.st_mode & 0o022 or (st.st_uid == 0 and st.st_mode & stat.S_ISVTX))
+                )
+            else:
                 owner(fd, uid, inbox=parent is None)
         yield fd
     finally:
@@ -98,8 +107,11 @@ def stable(before, after):
 
 def read(parent, name, uid, limit):
     require(parts(name) == [name])
+    initial = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    require(stat.S_ISREG(initial.st_mode) and initial.st_uid == uid)
     with os.fdopen(os.open(name, FLAGS, dir_fd=parent), "rb") as source:
         info = os.fstat(source.fileno())
+        require(stable(initial, info))
         owner(source.fileno(), uid)
         require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and 0 < info.st_size <= limit)
         data = source.read(info.st_size + 1)
@@ -176,6 +188,14 @@ def copy_set(fd, uid, target, obj, budget):
     require(count == obj["count"] and digest.hexdigest() == obj["digest"])
 
 
+def exclusive_move(source, destination):
+    # Linux renameat2(AT_FDCWD, ..., RENAME_NOREPLACE). Never fall back to
+    # overwriting a competing directory if the filesystem lacks this call.
+    move = ctypes.CDLL(None, use_errno=True).renameat2
+    move.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    require(move(-100, os.fsencode(source), -100, os.fsencode(destination), 1) == 0)
+
+
 def freeze(*, inbox, owner_uid, project, pr, head, destination, max_bytes):
     """Copy only referenced WAV files. No writable link to the sender survives."""
     try:
@@ -184,19 +204,25 @@ def freeze(*, inbox, owner_uid, project, pr, head, destination, max_bytes):
         require(target.is_absolute() and not os.path.lexists(target))
         root = os.fspath(inbox)
         require(root.startswith("/"))
-        with directory(None, parts(root[1:]), owner_uid) as base:
-            obj = request(base, owner_uid, project, pr, head)
-            with directory(base, parts(obj["data"]), owner_uid) as fd:
-                with tempfile.TemporaryDirectory(dir=target.parent) as temporary:
-                    stage = Path(temporary) / "data"
-                    stage.mkdir(mode=0o700)
+        stage = Path(tempfile.mkdtemp(dir=target.parent))
+        try:
+            with directory(None, parts(root[1:]), owner_uid) as base:
+                obj = request(base, owner_uid, project, pr, head)
+                with directory(base, parts(obj["data"]), owner_uid) as fd:
                     copy_set(fd, owner_uid, stage, obj, max_bytes)
-                    stage.rename(target)
-        return dict(
-            root=str(target),
-            **{k: v for k, v in obj.items() if k in ("version", "replace_version", "count", "digest")},
-        )
+            result = dict(
+                root=str(target),
+                **{k: v for k, v in obj.items() if k in ("version", "replace_version", "count", "digest")},
+            )
+            # All descriptors have closed. Moving the entire directory is the
+            # commit point. No post-commit cleanup or second rename is needed.
+            exclusive_move(stage, target)
+        except BaseException:
+            if stage.exists():
+                shutil.rmtree(stage)
+            raise
+        return result
     except IntakeError:
         raise
-    except (KeyError, OSError, ValueError, TypeError, OverflowError, RecursionError):
+    except (AttributeError, KeyError, OSError, ValueError, TypeError, OverflowError, RecursionError):
         raise IntakeError("Unreadable or malformed private application") from None
