@@ -87,6 +87,20 @@ class IntakeTests(unittest.TestCase):
         with patch.object(intake.shutil, "rmtree", side_effect=AssertionError("post-commit cleanup")):
             self.assertEqual(intake.freeze(**self.args)["count"], 1)
 
+    def test_metadata_capacity_required_before_any_outputs(self):
+        for field in ("f_favail", "f_bavail"):
+            with patch.object(os, "statvfs") as disk:
+                disk.return_value.f_favail = disk.return_value.f_bavail = 1000000
+                disk.return_value.f_frsize = 4096
+                setattr(disk.return_value, field, 30)
+                self.rejected()
+
+    def test_wave_without_filename_suffix(self):
+        self.wav = self.wav.rename(self.audio / "voice")
+        self.bind(path="音频/voice")
+        self.assertEqual(intake.freeze(**self.args)["count"], 1)
+        self.assertEqual((self.target / "音频/voice").read_bytes(), self.wav.read_bytes())
+
     def test_frozen_copy_and_repeated_reference(self):
         (self.root / "private.txt").write_text("ignored")
         digest = self.bind()
