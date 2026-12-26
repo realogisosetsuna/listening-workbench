@@ -7,6 +7,7 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 from ops import retention as r
 
@@ -41,6 +42,7 @@ class RetentionTests(unittest.TestCase):
             r.size(pack, pack)
         record = self.snap / "study.json"
         record.write_text("{}")
+        record.chmod(0o600)
         self.assertEqual(list(r.records(self.snap))[0][-1], {})
         record.write_text('{"k":1,"k":2}')
         with self.assertRaises(ValueError):
@@ -49,3 +51,37 @@ class RetentionTests(unittest.TestCase):
         record.symlink_to(self.state)
         with self.assertRaises(ValueError):
             list(r.records(self.snap))
+
+    def test_no_external_aliases_or_reopen_after_stat(self):
+        pack = self.pack(1)
+        outside = self.base / "outside"
+        outside.mkdir(mode=0o700)
+        alias = self.vault / ("wbpack-" + "b" * 32)
+        alias.symlink_to(pack)
+        with self.assertRaises((ValueError, OSError)):
+            r.size(alias, alias)
+        external = outside / "foreign.json"
+        external.write_text("{}")
+        external.chmod(0o600)
+        record = self.snap / "test.json"
+        record.hardlink_to(external)
+        with self.assertRaises(ValueError):
+            list(r.records(self.snap))
+        record.unlink()
+        record.write_text("{}")
+        record.chmod(0o600)
+        original = os.open
+        for obj, other, call in [
+            (record, external, lambda: list(r.records(self.snap))),
+            (pack / "audio", outside, lambda: r.size(pack, pack)),
+        ]:
+
+            def swap(name, *args, **kw):
+                if name == obj.name:
+                    obj.rename(self.base / ("saved-" + name))
+                    obj.symlink_to(other)
+                return original(name, *args, **kw)
+
+            with patch.object(os, "open", side_effect=swap), self.assertRaises((ValueError, OSError)):
+                call()
+            self.assertTrue(obj.is_symlink())

@@ -81,6 +81,15 @@ def directory(parent, names, uid):
         os.close(fd)
 
 
+def stable(before, after):
+    return (
+        os.path.samestat(before, after)
+        and before.st_size == after.st_size
+        and before.st_mtime_ns == after.st_mtime_ns
+        and before.st_ctime_ns == after.st_ctime_ns
+    )
+
+
 def read(parent, name, uid, limit):
     require(parts(name) == [name])
     with os.fdopen(os.open(name, FLAGS, dir_fd=parent), "rb") as source:
@@ -88,7 +97,8 @@ def read(parent, name, uid, limit):
         owner(source.fileno(), uid)
         require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and 0 < info.st_size <= limit)
         data = source.read(info.st_size + 1)
-        require(len(data) == info.st_size)
+        require(len(data) == info.st_size and stable(info, os.fstat(source.fileno())))
+        require(stable(info, os.stat(name, dir_fd=parent, follow_symlinks=False)))
         return data
 
 

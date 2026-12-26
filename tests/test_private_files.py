@@ -33,3 +33,32 @@ class PrivateFileTests(unittest.TestCase):
             (pinned / "link").symlink_to(f)
             with self.assertRaises(OSError):
                 intake.read(fd, "link", uid, 8)
+
+    def test_changed_during_read(self):
+        from unittest.mock import patch
+
+        base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        item = base / "test"
+        item.write_bytes(b"first")
+        item.chmod(0o600)
+        real = os.fdopen
+        from contextlib import contextmanager
+
+        @contextmanager
+        def interleave(*a):
+            with real(*a, buffering=0) as source:
+
+                class Reader:
+                    fileno = source.fileno
+
+                    def read(self, n):
+                        prefix = source.read(2)
+                        item.write_bytes(b"other")
+                        os.utime(item, (1, 1))
+                        return prefix + source.read(n - 2)
+
+                yield Reader()
+
+        with intake.directory(None, intake.parts(str(base)[1:]), os.getuid()) as fd:
+            with patch.object(os, "fdopen", interleave), self.assertRaises(ValueError):
+                intake.read(fd, "test", os.getuid(), 6)
