@@ -104,6 +104,59 @@ class IntakeTests(unittest.TestCase):
         self.assertEqual(intake.freeze(**self.args)["count"], 1)
         self.assertEqual((self.target / "音频/voice").read_bytes(), self.wav.read_bytes())
 
+    def test_truncated_audio_and_duplicate_ids_rejected_before_any_promotion(self):
+        valid = self.wav.read_bytes()
+        bad_bits = valid[:34] + struct.pack("<H", 12) + valid[36:]
+        bad_chunk = valid[:12] + b"JUNK" + struct.pack("<I", 2**32 - 1) + valid[20:]
+        for bad in (valid[:-2], bad_bits, bad_chunk):
+            self.wav.write_bytes(bad)
+            self.bind()
+            self.rejected()
+        self.wav.write_bytes(valid)
+        self.bind()
+        raw = self.manifest.read_bytes() * 2
+        self.manifest.write_bytes(raw)
+        request = json.loads(self.request.read_text())
+        digest = hashlib.sha256(raw + hashlib.sha256(valid).hexdigest().encode() * 4)
+        self.request.write_text(json.dumps(dict(request, count=2, digest=digest.hexdigest())))
+        self.rejected()
+        self.bind()
+        self.assertEqual(intake.freeze(**self.args)["count"], 1)
+
+    def test_sync_failure_before_and_after_the_move(self):
+        with patch.object(os, "fsync", side_effect=OSError):
+            self.rejected()
+        with patch.object(intake, "sync_directory", side_effect=OSError):
+            with self.assertRaises(intake.UnconfirmedCopy):
+                intake.freeze(**self.args)
+        self.assertEqual((self.target / "音频/a.WAV").read_bytes(), self.wav.read_bytes())
+        with self.assertRaises(intake.IntakeError):
+            intake.freeze(**self.args)
+        intake.exclusive_move(self.target, self.target.with_name("unconfirmed"))
+        self.assertEqual(intake.freeze(**self.args)["count"], 1)
+
+    def test_interrupted_copy_can_be_quarantined_and_retried_offline(self):
+        # A hard stop cannot run finally. The offline operator moves only the
+        # interrupted scratch directory, never an active package or the source.
+        saved = self.target.with_name("previous-release")
+        saved.write_text("untouched")
+        pid = os.fork()
+        if not pid:
+            with patch.object(intake, "exclusive_move", side_effect=lambda *a: os._exit(15)):
+                try:
+                    intake.freeze(**self.args)
+                except BaseException:
+                    os._exit(2)
+            os._exit(0)
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 15)
+        self.assertFalse(self.target.exists())
+        (pending,) = self.target.parent.glob(".wb-upload-*")
+        archive = saved.with_name("quarantine")
+        intake.exclusive_move(pending, archive)
+        self.assertEqual(intake.freeze(**self.args)["count"], 1)
+        self.assertEqual(saved.read_text(), "untouched")
+        self.assertEqual((archive / "manifest.jsonl").read_bytes(), self.manifest.read_bytes())
+
     def test_frozen_copy_and_repeated_reference(self):
         (self.root / "private.txt").write_text("ignored")
         digest = self.bind()

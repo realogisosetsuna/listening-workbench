@@ -17,6 +17,7 @@ import shutil
 import stat
 import struct
 import tempfile
+import wave
 import subprocess
 import sys
 
@@ -28,6 +29,10 @@ TRAVERSE = getattr(os, "O_PATH", os.O_RDONLY) | os.O_NOFOLLOW | os.O_DIRECTORY
 
 class IntakeError(ValueError):
     """Only constant diagnostics are safe to surface outside the drop directory."""
+
+
+class UnconfirmedCopy(IntakeError):
+    """A renamed scratch copy may exist, but was never approved for use."""
 
 
 class MissingRequest(IntakeError):
@@ -154,12 +159,38 @@ def request(fd, uid, project, pr, head):
     return obj
 
 
+def check_layout(data):
+    """Check declared word size before wave rounds it up to a byte width."""
+    require(data[:4] == b"RIFF" and data[8:12] == b"WAVE")
+    end = 8 + struct.unpack_from("<I", data, 4)[0]
+    require(12 <= end <= len(data))
+    offset, frame_size = 12, 0
+    while offset + 8 <= end:
+        name, length = struct.unpack_from("<4sI", data, offset)
+        offset += 8
+        require(offset + length <= end)
+        if name == b"fmt ":
+            require(frame_size == 0 and length >= 16)
+            tag, channels, rate, bps, frame_size, bits = struct.unpack_from("<HHIIHH", data, offset)
+            require(tag in (1, 65534) and bits == 16 and channels in (1, 2))
+            require(frame_size == channels * 2 and bps == rate * frame_size)
+            if tag == 65534:
+                require(length >= 40)
+                extra, valid_bits = struct.unpack_from("<HH", data, offset + 16)
+                require(22 <= extra <= length - 18 and valid_bits == 16)
+        elif name == b"data":
+            require(frame_size and length > 0 and length % frame_size == 0)
+            return
+        offset += length + length % 2
+    raise IntakeError("Missing sound data")
+
+
 def copy_set(fd, uid, target, obj, budget):
     data = read(fd, "manifest.jsonl", uid, min(LIMIT, budget))
     (target / "manifest.jsonl").write_bytes(data)
     digest = hashlib.sha256(data)
     available = budget - len(data)
-    folders_used = set()
+    folders_used, questions = set(), set()
     count = references = playback_bytes = 0
     seen = {}
     for line in io.BytesIO(data):
@@ -168,6 +199,9 @@ def copy_set(fd, uid, target, obj, budget):
         count += 1
         require(count <= obj["count"] and len(line) <= 1 << 20)
         item = json.loads(line.decode(), object_pairs_hook=unique)
+        question = item["id"]
+        require(isinstance(question, str) and question and question not in questions)
+        questions.add(question)
         tracks = item["tracks"]
         require(isinstance(tracks, list) and 1 <= len(tracks) <= 64)
         references += len(tracks)
@@ -180,7 +214,15 @@ def copy_set(fd, uid, target, obj, budget):
                 require(len(folders_used) <= 2048)
                 with directory(fd, folders, uid) if folders else nullcontext(fd) as parent:
                     wav = read(parent, filename, uid, min(LIMIT, available))
-                require(wav[:4] == b"RIFF" and wav[8:12] == b"WAVE")
+                # Match the service's PCM contract. Do not parse untrusted metadata
+                # in an external decoder. Refuse a short payload even with a valid digest.
+                check_layout(wav)
+                with wave.open(io.BytesIO(wav), "rb") as stream:
+                    n = stream.getnframes()
+                    channels = stream.getnchannels()
+                    require(channels in (1, 2) and stream.getsampwidth() == 2)
+                    require(8000 <= stream.getframerate() <= 192000 and 0 < 2 * channels * n <= len(wav))
+                    require(len(stream.readframes(n)) == 2 * n * channels)
                 output = target / path
                 output.parent.mkdir(parents=True, exist_ok=True)
                 with output.open("xb") as stream:
@@ -202,6 +244,25 @@ def exclusive_move(source, destination):
     require(move(-100, os.fsencode(source), -100, os.fsencode(destination), 1) == 0)
 
 
+def sync_directory(directory):
+    fd = os.open(directory, FLAGS | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def sync_copy(root):
+    def failed(exc):
+        raise exc
+
+    for _, _, files, folder in os.fwalk(root, topdown=False, onerror=failed):
+        for name in files:
+            with os.fdopen(os.open(name, FLAGS, dir_fd=folder), "rb") as f:
+                os.fsync(f.fileno())
+        os.fsync(folder)
+
+
 def capacity(parent, budget):
     # The trusted caller serializes reservations. Budget for worst-case block
     # rounding, directory metadata and a separate free-inode margin.
@@ -219,7 +280,7 @@ def freeze(*, inbox, owner_uid, project, pr, head, destination, max_bytes):
         root = os.fspath(inbox)
         require(root.startswith("/"))
         capacity(target.parent, max_bytes)
-        stage = Path(tempfile.mkdtemp(dir=target.parent))
+        stage = Path(tempfile.mkdtemp(prefix=".wb-upload-", dir=target.parent))
         try:
             with directory(None, parts(root[1:]), owner_uid) as base:
                 obj = request(base, owner_uid, project, pr, head)
@@ -229,6 +290,7 @@ def freeze(*, inbox, owner_uid, project, pr, head, destination, max_bytes):
                 root=str(target),
                 **{k: v for k, v in obj.items() if k in ("version", "replace_version", "count", "digest")},
             )
+            sync_copy(stage)
             # All descriptors have closed. Moving the entire directory is the
             # commit point. No post-commit cleanup or second rename is needed.
             exclusive_move(stage, target)
@@ -236,10 +298,26 @@ def freeze(*, inbox, owner_uid, project, pr, head, destination, max_bytes):
             if stage.exists():
                 shutil.rmtree(stage)
             raise
+        try:
+            sync_directory(target.parent)
+        except OSError:
+            raise UnconfirmedCopy("Unconfirmed private copy. Verify offline before retry.") from None
         return result
     except IntakeError:
         raise
-    except (AttributeError, KeyError, OSError, ValueError, TypeError, OverflowError, RecursionError):
+    except (
+        AttributeError,
+        KeyError,
+        OSError,
+        ValueError,
+        TypeError,
+        OverflowError,
+        RuntimeError,
+        wave.Error,
+        EOFError,
+        ZeroDivisionError,
+        struct.error,
+    ):
         raise IntakeError("Unreadable or malformed private application") from None
 
 
