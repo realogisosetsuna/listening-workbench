@@ -111,8 +111,8 @@ def size(root, folder):
     return total
 
 
-def reserve(cfg, max_bytes):
-    """Charge unconfirmed merges and unreferenced packs, using actual file lengths."""
+def check_capacity(cfg, max_bytes):
+    """Read-only estimate. No reservations. Any writer must lock across checks and writes."""
     try:
         require(type(max_bytes) is int and 0 < max_bytes <= LIMIT)
         for root, _ in inventory(cfg):

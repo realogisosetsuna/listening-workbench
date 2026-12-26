@@ -21,6 +21,7 @@ import re
 import pwd
 import secrets
 import stat
+import struct
 import subprocess
 import sys
 import warnings
@@ -48,6 +49,13 @@ def checked_head(project):
         return subprocess.check_output(
             ["git", "--no-replace-objects", "--no-optional-locks", *args],
             cwd=ROOT,
+            env=dict(
+                PATH=os.environ["PATH"],
+                GIT_CONFIG_NOSYSTEM="1",
+                GIT_CONFIG_GLOBAL=os.devnull,
+                GIT_ALLOW_PROTOCOL="",
+                GIT_NO_LAZY_FETCH="1",
+            ),
             stderr=subprocess.PIPE,
             timeout=30,
         )
@@ -55,8 +63,8 @@ def checked_head(project):
     head = git("rev-parse", "HEAD").decode().strip()
     path = f"evaluations/{project}"
     changed = "请先提交并推送项目文件，确认当前分支与 PR 的最新提交一致。"
-    require(re.fullmatch("[a-f0-9]{40}", head) and not git("status", "--porcelain", "--", path), changed)
-    # Compare blobs too. Git status can omit ignored files or files marked assume-unchanged.
+    require(re.fullmatch("[a-f0-9]{40}", head), changed)
+    # Only read raw objects. Never invoke status, filters or working-tree hooks.
     names = {"task.json", "page.html", "style.css", "page.js"}
     tracked = {}
     for entry in git("ls-tree", "-rz", head, "--", path).split(b"\0"):
@@ -69,7 +77,9 @@ def checked_head(project):
             )
             tracked[name] = oid
     task = f"{path}/task.json"
-    require(task in tracked, changed)
+    require(
+        task in tracked and set(tracked) == {path + "/" + p.name for p in (ROOT / path).iterdir()}, changed
+    )
     for name in names:
         key = f"{path}/{name}"
         if key in tracked or (ROOT / key).exists():
@@ -80,6 +90,30 @@ def checked_head(project):
                 changed,
             )
     return head
+
+
+def searchable(path, uid, groups):
+    """Check Linux DAC search permission. Only the receiving host can confirm actual receipt."""
+    info = path.lstat()
+    require(stat.S_ISDIR(info.st_mode), "父路径必须为普通目录。")
+    if info.st_uid == uid:
+        return info.st_mode & stat.S_IXUSR
+    try:
+        acl = os.getxattr(path, "system.posix_acl_access")
+    except OSError as exc:
+        if exc.errno != errno.ENODATA:
+            raise
+        return info.st_mode & (stat.S_IXGRP if info.st_gid in groups else stat.S_IXOTH)
+    require(acl[:4] == b"\x02\0\0\0", "无法核对父目录的访问权限。")
+    matches = []
+    for tag, bits, identity in struct.iter_unpack("<HHI", acl[4:]):
+        if tag == 2 and identity == uid:
+            return bits & 1 and info.st_mode & stat.S_IXGRP
+        if (tag == 4 and info.st_gid in groups) or (tag == 8 and identity in groups):
+            matches.append(bits & 1)
+    if matches:
+        return any(matches) and info.st_mode & stat.S_IXGRP
+    return info.st_mode & stat.S_IXOTH
 
 
 def private_path(path, service=None, *, directory=False):
@@ -103,7 +137,7 @@ def relative_path(root, name, service, *, audio=False):
         private_path(root, service, directory=not audio or i < len(names) - 1)
 
 
-def publish(inbox, request, service):
+def publish(inbox, request, service, pinned):
     name = f"PR-{request['pr']}-{request['head']}.json"
     raw = json.dumps(request, ensure_ascii=False).encode()
     require(len(raw) <= 8192, "申请过大，请缩短数据目录名称。")
@@ -111,9 +145,10 @@ def publish(inbox, request, service):
     rename = ctypes.CDLL(None, use_errno=True).renameat2
     rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
     tmp = ".submit-" + secrets.token_hex(16)
-    base = os.open(inbox, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    base = os.dup(pinned)
     try:
         info = os.fstat(base)
+        require(os.path.samestat(info, inbox.lstat()), "交付目录已变化。")
         require(
             info.st_uid == os.getuid() and reader(base, info) == reader(base, info, default=True) == service,
             "请核对交付目录及默认 ACL。",
@@ -161,7 +196,26 @@ def submit(project, pr, inbox, data, version, replace_version=None, service_user
     # useful in isolated same-uid tests, but cannot serve as shared inboxes.
     service = pwd.getpwnam(service_user).pw_uid if service_user else os.getuid()
     require(not service_user or service not in (os.getuid(), 0), "服务账号须为单独的非特权用户。")
-    private_path(inbox, service, directory=True)
+    if service_user:
+        groups = os.getgrouplist(service_user, pwd.getpwnam(service_user).pw_gid)
+        require(all(searchable(p, service, groups) for p in inbox.parents), "服务账号缺少父目录穿越权限。")
+    for parent in reversed(inbox.parents):
+        st = parent.lstat()
+        require(
+            stat.S_ISDIR(st.st_mode)
+            and st.st_uid in (0, os.getuid())
+            and (not st.st_mode & 0o022 or (st.st_uid == 0 and st.st_mode & stat.S_ISVTX)),
+            "请检查父目录的归属及写权限。",
+        )
+    pinned = os.open(inbox, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        private_path(inbox, service, directory=True)
+        _submit(project, pr, inbox, data, version, replace_version, service, head, pinned)
+    finally:
+        os.close(pinned)
+
+
+def _submit(project, pr, inbox, data, version, replace_version, service, head, pinned):
     folder = data.relative_to(inbox).as_posix()
     relative_path(inbox, folder, service)
     private_path(data / "manifest.jsonl", service)
@@ -203,8 +257,11 @@ def submit(project, pr, inbox, data, version, replace_version=None, service_user
             **({"replace_version": replace_version} if replace_version is not None else {}),
         ),
         service,
+        pinned,
     )
-    print(f"私有申请已登记，PR #{pr}，提交 {head}，共 {count} 题。请确认已推送此提交，更新提交后需重新登记。")
+    print(
+        f"已在交付目录写入申请，等候服务端确认。PR #{pr}，提交 {head}，共 {count} 题。请确认已推送此提交，更新提交后需重新登记。"
+    )
 
 
 class Parser(argparse.ArgumentParser):

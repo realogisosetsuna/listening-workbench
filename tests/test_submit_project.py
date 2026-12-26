@@ -136,6 +136,7 @@ class SubmitProjectTests(unittest.TestCase):
     def test_hidden_entry_for_current_commit(self):
         service = os.getuid() + 10000
         self.shared(service)
+        self.inbox.parent.chmod(0o711)
         args = [
             "submit_project",
             "--service-user",
@@ -149,7 +150,7 @@ class SubmitProjectTests(unittest.TestCase):
         ]
         with (
             patch.object(sys, "argv", args),
-            patch.object(cli.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=service)),
+            patch.object(cli.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=service, pw_gid=service)),
             patch.object(sys.stdin, "isatty", return_value=True),
             patch.object(cli.getpass, "getpass", side_effect=[str(self.inbox), str(self.data)]),
             redirect_stdout(io.StringIO()),
@@ -162,12 +163,13 @@ class SubmitProjectTests(unittest.TestCase):
     def test_named_reader_and_interruption_after_rename(self):
         service = os.getuid() + 10000
         identity = self.enterContext(
-            patch.object(cli.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=service))
+            patch.object(cli.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=service, pw_gid=service))
         )
 
         def shared():
             cli.submit("demo", 12, self.inbox, self.data, "v1", service_user="operator")
 
+        self.inbox.parent.chmod(0o711)
         for path in (self.inbox, self.data, self.manifest, self.wav):
             acl(path, service)
         with self.assertRaises(ValueError):
@@ -182,6 +184,11 @@ class SubmitProjectTests(unittest.TestCase):
             shared()
         self.assertFalse(self.target.exists())
         identity.return_value.pw_uid = service
+        self.inbox.parent.chmod(0o700)
+        with self.assertRaises(cli.RequestError):
+            shared()
+        self.assertFalse(self.target.exists())
+        acl(self.inbox.parent, service)
         with patch.object(os, "fsync", side_effect=[None, OSError()]), self.assertRaises(OSError):
             shared()
         self.assertEqual(self.target.stat().st_nlink, 1)
@@ -201,6 +208,30 @@ class SubmitProjectTests(unittest.TestCase):
         self.invoke(ok=True, version="v2", previous="v1")
         result = json.loads(self.target.read_bytes())
         self.assertEqual((result["version"], result["replace_version"]), ("v2", "v1"))
+
+    def test_no_external_git_monitors_and_swapped_inbox(self):
+        marker = self.code / "called"
+        hook = self.code / "monitor"
+        hook.write_text("#!/bin/sh\ntouch called\n")
+        hook.chmod(0o700)
+        subprocess.check_call(["git", "config", "core.fsmonitor", str(hook)], cwd=self.code)
+        subprocess.check_call(["git", "config", "filter.private.clean", str(hook)], cwd=self.code)
+        (self.code / ".gitattributes").write_text("*.json filter=private\n")
+        self.task.touch()
+        old = cli.publish
+        displaced = self.inbox.parent / "displaced"
+
+        def swap(*args):
+            self.inbox.rename(displaced)
+            self.inbox.mkdir(mode=0o700)
+            old(*args)
+
+        with patch.object(cli, "publish", side_effect=swap) as attempted:
+            self.invoke()
+            attempted.assert_called_once()
+        self.assertFalse(marker.exists())
+        self.assertFalse(self.target.exists())
+        self.assertFalse((displaced / self.target.name).exists())
 
     def test_dirty_or_untracked_page(self):
         original = self.task.read_bytes()

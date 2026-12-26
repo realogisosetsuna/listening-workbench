@@ -54,13 +54,13 @@ class RetentionTests(unittest.TestCase):
         self.assertEqual(
             {int(p.name.split("-")[1], 16) for p, t in found.items() if t < self.now}, {4, 5, 6, 8}
         )
-        r.reserve(self.cfg, r.LIMIT - 60)
+        r.check_capacity(self.cfg, r.LIMIT - 60)
         with self.assertRaises(ValueError):
-            r.reserve(self.cfg, r.LIMIT - 59)
+            r.check_capacity(self.cfg, r.LIMIT - 59)
         (orphan / "link").symlink_to(self.base)
         with self.assertRaises(ValueError):
-            r.reserve(self.cfg, 1)
+            r.check_capacity(self.cfg, 1)
         (orphan / "link").unlink()
         (self.snap / "old.json").write_text("malformed")
         with self.assertRaises(ValueError):
-            r.reserve(self.cfg, 1)
+            r.check_capacity(self.cfg, 1)
