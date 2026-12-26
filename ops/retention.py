@@ -1,21 +1,18 @@
-"""Bound private staging copies. Writers hold review and deployment locks in order.
-
-The operator also serializes updates to runtime/projects.json under deploy.lock.
-A final staging lock serializes admission through promotion. There is no
-automatic retirement here. The inventory and candidate list are read-only.
+"""Guard private copies. Only the active staging operation removes its own
+scratch directory. Frozen packages are never retired by this module.
+The staging lock serializes all admissions and promotions. A newly published
+snapshot only changes a pack from charged to retained, never the reverse.
 """
 
 from contextlib import contextmanager
 import fcntl
 import json
-import math
 import os
 from pathlib import Path
 import re
 import secrets
 import shutil
 import stat
-import time
 
 from ops.intake import unique, stable, TRAVERSE, FLAGS
 
@@ -106,80 +103,34 @@ def records(path):
         require(stable(directory_before, os.fstat(fd)) and stable(directory_before, Path(path).lstat()))
 
 
-def reference(spec):
-    p = Path(spec["root"])
-    require(p.is_absolute())
-    return p.resolve()
+def inventory(cfg):
+    """Charge every temp and pack until a release snapshot retains that pack.
 
-
-def active_snapshots(state):
-    names = set()
-    for alias in ("current", "previous"):
-        link = state.parent / alias
-        require(link.is_symlink())
-        release = link.resolve(strict=True)
-        require(release.is_dir() and re.fullmatch("[a-f0-9]{40}", release.name))
-        names.add(release.name + ".json")
-    return names
-
-
-def inventory(cfg, *, for_retirement=False):
+    Never infer release or eligibility for cleanup from an age, a successful
+    PR, or a missing review. Operator-controlled bindings are append-only.
+    """
     state = directory(cfg["state"])
     vault = directory(cfg["publish"]["vault"])
     final = set()
     settings = config(state.parent / "deploy.json")
     require(settings["state"] == str(state.parent))
     pending = config(Path(settings["runtime"]) / "projects.json")
-    # Pending bindings never expire, but are charged until published.
-    keep_until = {reference(spec): math.inf for spec in pending.values()}
-    require(all(not vault.is_relative_to(p) for p in keep_until))
-    require(all(p.parent == vault for p in keep_until if p.is_relative_to(vault)))
-    # Admission also works before a first deploy. Retirement needs positive
-    # evidence that both live and rollback bindings were included in this scan.
-    required = active_snapshots(state) if for_retirement else set()
-    found = set()
+    for spec in pending.values():
+        path = Path(spec["root"])
+        require(path.is_absolute() and not vault.is_relative_to(path.resolve()))
     for filename, _, snapshot in records(state.parent / "bindings"):
-        found.add(filename)
         for spec in snapshot.values():
-            root = reference(spec)
-            require(not vault.is_relative_to(root))
-            if root.is_relative_to(vault):
-                require(root.parent == vault)
-                final.add(root)
-    require(required <= found)
-    if for_retirement:
-        require(required == active_snapshots(state))
-    for name, modified, record in records(state):
-        require(RECORD.fullmatch(name))
-        stage = record["stage"]
-        require(isinstance(stage, str))
-        merging = any(record.get(k) is not None for k in ("merge_sha", "merge_confirmed", "merge_started"))
-        if "publication" not in record:
-            # Existing code-only reviews have no receipt. New frozen reviews
-            # must explicitly distinguish "not yet submitted" from a lost receipt.
-            mode = record.get("data_mode")
-            if mode == "frozen":
-                require(record.get("waiting_for_pack") is True and not merging)
-                require(stage in ("started", "error", "dispatched", "pending-checks", "expired"))
-            else:
-                require(mode in (None, "legacy") and "waiting_for_pack" not in record)
-            continue
-        require("waiting_for_pack" not in record)
-        root = reference(record["publication"]["spec"])
-        require(root.parent == vault and PACK.fullmatch(root.name))
-        # In-flight merge requests and unknown states must never expire automatically.
-        deadline = math.inf
-        if stage == "merged":
-            final.add(root)
-        elif stage in ("expired", "merge-refused") and not merging:
-            deadline = modified + DAY
-        keep_until[root] = max(deadline, keep_until.get(root, 0))
+            path = Path(spec["root"])
+            require(path.is_absolute() and not vault.is_relative_to(path.resolve()))
+            if path.resolve().is_relative_to(vault):
+                require(path.parent == vault and PACK.fullmatch(path.name))
+                require(re.fullmatch(r"[a-f0-9]{40}\.json", filename) and path == path.resolve())
+                final.add(directory(path))
     for root in vault.iterdir():
-        if (PACK.fullmatch(root.name) or TEMP.fullmatch(root.name)) and root not in final:
-            directory(root)
-            if TEMP.fullmatch(root.name):
-                require(stat.S_IMODE(root.lstat().st_mode) == 0o700)
-            yield root, max(keep_until.get(root, 0), root.stat().st_mtime + DAY)
+        require(PACK.fullmatch(root.name) or TEMP.fullmatch(root.name))
+        directory(root)
+        if root not in final:
+            yield root
 
 
 def size(vault, root):
@@ -230,7 +181,7 @@ def check_capacity(cfg, max_bytes):
     """Read-only estimate. No reservations. Any writer must lock across checks and writes."""
     try:
         require(type(max_bytes) is int and 0 < max_bytes <= LIMIT)
-        for root, _ in inventory(cfg):
+        for root in inventory(cfg):
             max_bytes += size(directory(cfg["publish"]["vault"]), root)
             require(max_bytes <= LIMIT)
     except ERRORS:
@@ -274,27 +225,57 @@ def locked(path):
             os.close(fd)
 
 
-def candidates(cfg):
-    """Return a read-only inventory of stale, marked copies, never delete them.
+RESERVED = MARK + ".reservation"
 
-    Callers must serialize review, deployment and staging in that order for a
-    consistent view. The returned identities are valid only under those locks.
-    The reviewer alone can declare a pending review expired.
-    """
+
+@contextmanager
+def staging(cfg, max_bytes):
+    """Hold admission from the capacity check through the final rename and cleanup."""
     state = directory(cfg["state"])
-    require(state.name == "review-state")
-    vault = directory(cfg["publish"]["vault"])
-    now = time.time()
+    lock = state.parent / "staging.lock"
+    with locked(lock) as fd:
 
-    def due():
-        return {p for p, deadline in inventory(cfg, for_retirement=True) if now > deadline and owned(p)}
+        def verify_lock():
+            st = os.fstat(fd)
+            require(st.st_nlink == 1 and os.path.samestat(st, lock.lstat()))
 
-    roots = {p: p.lstat() for p in due()}
-    for root in roots:
-        if PACK.fullmatch(root.name):
-            require(stat.S_ISREG((root / "manifest.jsonl").lstat().st_mode))
-        size(vault, root)
-    if roots:
-        require(roots.keys() == due())
-        require(all(stable(st, root.lstat()) for root, st in roots.items()))
-    return roots
+        check_capacity(cfg, max_bytes)
+        vault = directory(cfg["publish"]["vault"])
+        path = vault / ("wbtemp-" + secrets.token_hex(16))
+        path.mkdir(mode=0o700)
+        before = path.lstat()
+        try:
+            claim(path)
+            os.setxattr(path, RESERVED, str(max_bytes).encode(), os.XATTR_CREATE, follow_symlinks=False)
+            yield path, verify_lock
+        finally:
+            require(os.path.samestat(before, path.lstat()))
+            shutil.rmtree(path)
+
+
+def finish_copy(path, verify_lock):
+    """Finalize storage only. A pack name confers no right to serve any data."""
+    path = directory(path)
+    require(TEMP.fullmatch(path.name) and owned(path))
+    budget = int(os.getxattr(path, RESERVED, follow_symlinks=False))
+    require(set(os.listdir(path)) == {"data"} and size(path.parent, path) <= budget)
+    source = directory(path / "data")
+    require(MARK not in os.listxattr(source) and stat.S_ISREG((source / "manifest.jsonl").lstat().st_mode))
+    before = source.lstat()
+    destination = path.parent / ("wbpack-" + secrets.token_hex(16))
+    require(not os.path.lexists(destination))
+    # Commit the final name and inode to the data child before making that
+    # name visible. A crash on either side leaves an identifiable copy.
+    os.setxattr(source, MARK, marker(source, destination.name), os.XATTR_CREATE, follow_symlinks=False)
+    os.removexattr(path, RESERVED, follow_symlinks=False)
+    verify_lock()
+    source.rename(destination)
+    try:
+        verify_lock()
+        require(os.path.samestat(before, destination.lstat()) and size(path.parent, destination) <= budget)
+        require(owned(destination))
+        return destination
+    except BaseException:
+        if os.path.samestat(before, destination.lstat()) and not os.path.lexists(source):
+            destination.rename(source)
+        raise
