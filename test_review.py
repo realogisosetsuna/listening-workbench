@@ -72,6 +72,7 @@ class LocalReviewTests(unittest.TestCase):
             return {
                 "check_runs": [
                     {
+                        "id": 90,
                         "name": "workbench-ci",
                         "app": {"slug": "github-actions"},
                         "head_sha": HEAD,
@@ -119,53 +120,66 @@ class LocalReviewTests(unittest.TestCase):
         self.assertIn("secondary", self.events[0][2]["inputs"])
         self.assertEqual(len(self.events), 1)
 
-    def test_duplicate_heads_block_review_and_merge_without_replacing_approval(self):
+    def test_other_pr_same_head_is_neither_authorization_nor_veto(self):
         def duplicate(repo, path, method="GET", payload=None):
             if path.startswith("/pulls?"):
-                return [PR, dict(PR, number=13, user={"id": 456})]
-            return self.reply(repo, path, method, payload)
+                return [dict(PR, number=13, user={"id": 456}, draft=True), PR]
+            if path == "/actions/runs/3":
+                data = self.reply(repo, "/actions/runs/2")
+                data["display_title"] = f"CI PR-13 {BASE}..{HEAD}"
+                return data
+            data = self.reply(repo, path, method, payload)
+            if "/check-runs?" in path:
+                run = data["check_runs"][0]
+                data["check_runs"].append(
+                    dict(run, id=91, details_url=run["details_url"].replace("/2/", "/3/"))
+                )
+            return data
 
         self.api.side_effect = duplicate
         review.run_once(self.cfg)
-        self.assertFalse(self.events)
-        self.assertFalse(self.state.exists())
-        self.api.side_effect = self.reply
         review.run_once(self.cfg)
-        self.assertEqual([e[0] for e in self.events], ["POST"])
-        self.api.side_effect = duplicate
-        review.run_once(self.cfg)
-        review.try_merge(self.cfg, PR, self.state, json.loads(self.state.read_text()))
-        self.assertEqual([e[0] for e in self.events], ["POST"])
-        self.api.side_effect = self.reply
-        review.run_once(self.cfg)
-        self.assertEqual([e[0] for e in self.events], ["POST", "PUT"])
+        self.codex.assert_called_once()
+        self.assertEqual(self.events[0][2]["inputs"]["pr"], "12")
+        self.assertEqual(
+            [e[1] for e in self.events], ["/actions/workflows/review.yml/dispatches", "/pulls/12/merge"]
+        )
 
-    def test_100_prs_and_duplicate_on_second_page(self):
-        page_one = [PR] + [
-            dict(PR, number=n, user={"id": 456}, head={"sha": str(n)}) for n in range(100, 199)
-        ]
-        page_two = [dict(PR, number=555, user={"id": 456})]
+    def test_old_green_ci_does_not_override_failed_rerun(self):
+        def rerun(repo, path, method="GET", payload=None):
+            if path == "/actions/runs/3":
+                return dict(self.reply(repo, "/actions/runs/2"), conclusion="failure")
+            data = self.reply(repo, path, method, payload)
+            if "/check-runs?" in path:
+                run = data["check_runs"][0]
+                data["check_runs"].append(
+                    dict(
+                        run, id=91, details_url=run["details_url"].replace("/2/", "/3/"), conclusion="failure"
+                    )
+                )
+            return data
+
+        self.api.side_effect = rerun
+        review.run_once(self.cfg)
+        review.run_once(self.cfg)
+        self.assertEqual([e[0] for e in self.events], ["POST"])
+
+    def test_close_during_pagination_defers_missed_pr_until_next_poll(self):
+        rows = [dict(PR, number=n, user={"id": 456}) for n in range(100, 200)] + [PR]
 
         def paged(repo, path, method="GET", payload=None):
             if path.startswith("/pulls?"):
-                return page_one if path.endswith("page=1") else page_two
+                if path.endswith("page=1"):
+                    first = rows[:100]
+                    if len(rows) == 101:
+                        rows.pop(1)
+                    return first
+                return rows[100:]
             return self.reply(repo, path, method, payload)
 
         self.api.side_effect = paged
         review.run_once(self.cfg)
         self.codex.assert_not_called()
-        page_two.clear()
-        review.run_once(self.cfg)
-        self.codex.assert_called_once()
-        self.assertEqual([e[0] for e in self.events], ["POST"])
-        page_two.append(dict(PR, number=555, user={"id": 456}))
-        review.run_once(self.cfg)
-        self.assertEqual([e[0] for e in self.events], ["POST"])
-
-    def test_duplicate_during_review_preserves_reports_without_rebilling(self):
-        with patch.object(review, "unambiguous", return_value=False):
-            review.run_once(self.cfg)
-        self.assertEqual(json.loads(self.state.read_text())["stage"], "ready")
         self.assertFalse(self.events)
         review.run_once(self.cfg)
         self.codex.assert_called_once()
