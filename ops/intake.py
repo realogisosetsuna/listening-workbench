@@ -88,7 +88,7 @@ def directory(parent, names, uid):
             if ancestor:
                 st = os.fstat(fd)
                 require(
-                    st.st_uid in (0, uid)
+                    st.st_uid in (0, uid, os.getuid())
                     and (not st.st_mode & 0o022 or (st.st_uid == 0 and st.st_mode & stat.S_ISVTX))
                 )
             else:

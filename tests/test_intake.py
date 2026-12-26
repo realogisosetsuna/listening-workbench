@@ -196,6 +196,15 @@ class IntakeTests(unittest.TestCase):
             os.chown(p, uid, uid)
             acl(p, service)
         acl(inbox, service, default=True)
+        # A private service-owned search-only parent is also a supported
+        # layout. Ownership checks on the inbox itself remain unchanged.
+        parent = base / "incoming"
+        parent.mkdir(mode=0o711)
+        parent.chmod(0o711)
+        os.chown(parent, service, service)
+        subpath = self.wav.relative_to(inbox)
+        self.args["inbox"] = inbox.rename(parent / "drop")
+        self.wav = self.args["inbox"] / subpath
         for extra in (True, False):
             acl(self.wav, *([service, service + 1] if extra else [service]))
             base.chmod(0o711)
