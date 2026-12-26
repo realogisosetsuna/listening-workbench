@@ -155,14 +155,23 @@ class IntakeTests(unittest.TestCase):
             acl(self.wav, service)
             self.assertEqual(intake.freeze(**self.args)["count"], 1)
 
-    @unittest.skipUnless(os.geteuid() == 0, "requires an isolated multi-UID Linux test container")
+    @unittest.skipUnless(
+        os.environ.get("WORKBENCH_DISPOSABLE_UID_TEST") == "1" and os.geteuid() == 0,
+        "opt-in only inside a disposable Linux container with a private user namespace",
+    )
     def test_cross_account_kernel_access(self):
         # Run only in a disposable Unix test environment with multiple UIDs.
         # The reader drops all groups and both real and effective IDs.
         uid, service = 61001, 61002
+        mapping = Path("/proc/self/uid_map").read_text().splitlines()
+        if len(mapping) != 1:
+            self.skipTest("requires one private user namespace mapping")
+        start, outer, count = map(int, mapping[0].split())
+        if start != 0 or outer == 0 or not 61004 <= count <= 65536:
+            self.skipTest("requires a dedicated subordinate UID range")
         inbox = self.args["inbox"]
         base = inbox.parent
-        base.chmod(0o711)
+        base.chmod(0o700)
         out = base / "service"
         out.mkdir(mode=0o700)
         os.chown(out, service, service)
@@ -172,6 +181,7 @@ class IntakeTests(unittest.TestCase):
         acl(inbox, service, default=True)
         for extra in (True, False):
             acl(self.wav, *([service, service + 1] if extra else [service]))
+            base.chmod(0o711)
             target = out / "data"
             pid = os.fork()
             if not pid:
@@ -186,6 +196,7 @@ class IntakeTests(unittest.TestCase):
                     os._exit(2)
                 os._exit(0)
             self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), int(extra))
+            base.chmod(0o700)
             self.assertEqual(target.exists(), not extra)
 
     def test_bad_paths_links_permissions_and_fifo(self):

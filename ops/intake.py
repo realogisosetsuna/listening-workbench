@@ -110,6 +110,8 @@ def stable(before, after):
 def read(parent, name, uid, limit):
     require(parts(name) == [name])
     initial = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    if stat.S_ISLNK(initial.st_mode):
+        raise OSError(errno.ELOOP, "Symbolic link")
     require(stat.S_ISREG(initial.st_mode) and initial.st_uid == uid)
     with os.fdopen(os.open(name, FLAGS, dir_fd=parent), "rb") as source:
         info = os.fstat(source.fileno())
