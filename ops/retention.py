@@ -23,10 +23,10 @@ def require(valid):
 
 
 @contextmanager
-def opened(path):
+def opened(path, *, receiving=False):
     """Anchor each lookup at an opened parent, without following symlinks.
 
-    Only root or the serving user may own an ancestor. The final private
+    Only root or the serving user may own an ancestor. The final receiving
     directory cannot delegate access or pass default ACLs to new files.
     """
     p = Path(path)
@@ -43,7 +43,10 @@ def opened(path):
             require(stat.S_ISDIR(st.st_mode) and st.st_uid in (0, os.getuid()))
             require(not st.st_mode & 0o022 or (st.st_uid == 0 and st.st_mode & stat.S_ISVTX))
         require(st.st_uid == os.getuid() and not st.st_mode & 0o077)
-        require(not {"system.posix_acl_access", "system.posix_acl_default"}.intersection(os.listxattr(fd)))
+        if receiving:
+            require(
+                not {"system.posix_acl_access", "system.posix_acl_default"}.intersection(os.listxattr(fd))
+            )
         yield fd
     finally:
         os.close(fd)
