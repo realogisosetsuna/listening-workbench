@@ -1,7 +1,7 @@
 # Listening Workbench · 语音听测工作台
 
 [![CI](https://github.com/realogisosetsuna/listening-workbench/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/realogisosetsuna/listening-workbench/actions/workflows/ci.yml)
-[贡献指南](CONTRIBUTING.md) · [题目接口](docs/project-api.md) · [自定义页面](docs/custom-page.md) · [PR 审查](docs/automation.md) · [部署](docs/deployment.md)
+[协作者手册](CONTRIBUTING.md) · [站长手册](docs/owner-guide.md) · [题目接口](docs/project-api.md) · [自定义页面](docs/custom-page.md) · [PR 审查](docs/automation.md) · [部署](docs/deployment.md)
 
 一套适合科研团队的听测与标注网站。演示自带合成测试音、三类临时访问码和独立 SQLite 数据库。团队成员只需新增自己的评测目录，即可复用任务大厅、播放、草稿保存、进度恢复、权限检查和结果导出。
 
