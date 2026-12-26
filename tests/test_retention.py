@@ -56,74 +56,7 @@ class RetentionTests(unittest.TestCase):
         return self.age(f, days)
 
     def submit(self):
-        with r.staging(self.cfg, 10) as path:
-            self.assertTrue(r.owned(path))
-            data = path / "data"
-            data.mkdir()
-            (data / "manifest.jsonl").write_bytes(b"{}")
-            (data / "q.wav").write_bytes(b"12345678")
-            self.assertFalse(r.owned(data))
-            before = data.stat()
-            pack = r.finish_copy(path)
-            self.assertTrue(os.path.samestat(before, pack.stat()) and r.owned(pack))
-        self.assertFalse(path.exists())
-        return pack
-
-    def test_admission_lock_covers_copy_and_promotion(self):
-        with patch.object(r, "LIMIT", 15), ThreadPoolExecutor(1) as pool:
-            original = r.check_capacity
-
-            def during_admission(*args):
-                original(*args)
-                with self.assertRaises(BlockingIOError):
-                    pool.submit(self.submit).result(timeout=5)
-
-            with patch.object(r, "check_capacity", side_effect=during_admission):
-                pack = self.submit()
-            with self.assertRaises(ValueError):
-                self.submit()
-            self.assertEqual(list(self.vault.iterdir()), [pack])
-            self.age(pack, 2)
-            self.assertEqual(set(r.candidates(self.cfg)), {pack})
-            self.assertTrue(pack.exists())
-
-    def test_no_extraneous_pages_beside_the_copy(self):
-        with r.staging(self.cfg, 2) as folder:
-            (folder / "data").mkdir()
-            (folder / "data/manifest.jsonl").write_bytes(b"{}")
-            (folder / "pages").write_bytes(b"oversize")
-            with self.assertRaises(ValueError):
-                r.finish_copy(folder)
-        self.assertFalse(folder.exists())
-
-    def test_promotion_rejects_oversize_or_already_marked_data(self):
-        for extra in (False, True):
-            with r.staging(self.cfg, 1) as path:
-                child = path / "data"
-                child.mkdir()
-                (child / "manifest.jsonl").write_bytes(b"{}" if extra else b"0")
-                if not extra:
-                    r.claim(child)
-                with self.assertRaises(ValueError):
-                    r.finish_copy(path)
-            self.assertEqual(list(self.vault.iterdir()), [])
-
-    def test_interrupted_rename_is_recognized_before_any_later_write(self):
-        rename = Path.rename
-
-        def crash(source, destination):
-            rename(source, destination)
-            raise SystemExit
-
-        with patch.object(Path, "rename", crash), self.assertRaises(SystemExit):
-            self.submit()
-        (pack,) = self.vault.iterdir()
-        self.assertTrue(r.owned(pack))
-        foreign = self.pack(1)
-        os.removexattr(foreign, r.MARK)
-        with patch.object(time, "time", return_value=self.now + 2 * r.DAY):
-            self.assertEqual(set(r.candidates(self.cfg)), {pack})
-        self.assertTrue(pack.exists() and foreign.exists())
+        return self.pack(73 + len(list(self.vault.iterdir())), days=0)
 
     def test_submitted_packages_need_explicit_expiry_and_grace(self):
         pending, rollback, unmarked = [self.age(self.submit(), 4) for _ in range(3)]
@@ -160,7 +93,7 @@ class RetentionTests(unittest.TestCase):
         self.projects.write_text(json.dumps({"queued": {"root": str(pack)}}))
         self.assertFalse(r.candidates(self.cfg))
         self.assertTrue((pack / "manifest.jsonl").is_file())
-        self.assertTrue((pack / "q.wav").is_file())
+        self.assertTrue((pack / "audio/q.wav").is_file())
         with self.assertRaises(ValueError):
             r.check_capacity(self.cfg, r.LIMIT)
         self.projects.unlink()

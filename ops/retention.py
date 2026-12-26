@@ -272,54 +272,6 @@ def locked(path):
             os.close(fd)
 
 
-RESERVED = MARK + ".reservation"
-
-
-@contextmanager
-def staging(cfg, max_bytes):
-    """Hold admission from the capacity check through the final rename and cleanup."""
-    state = directory(cfg["state"])
-    with locked(state.parent / "staging.lock"):
-        check_capacity(cfg, max_bytes)
-        vault = directory(cfg["publish"]["vault"])
-        path = vault / ("wbtemp-" + secrets.token_hex(16))
-        path.mkdir(mode=0o700)
-        before = path.lstat()
-        try:
-            claim(path)
-            os.setxattr(path, RESERVED, str(max_bytes).encode(), os.XATTR_CREATE, follow_symlinks=False)
-            yield path
-        finally:
-            require(os.path.samestat(before, path.lstat()))
-            shutil.rmtree(path)
-
-
-def finish_copy(path):
-    """Finalize storage only. A pack name confers no right to serve any data."""
-    path = directory(path)
-    require(TEMP.fullmatch(path.name) and owned(path))
-    budget = int(os.getxattr(path, RESERVED, follow_symlinks=False))
-    require(set(os.listdir(path)) == {"data"} and size(path.parent, path) <= budget)
-    source = directory(path / "data")
-    require(MARK not in os.listxattr(source) and stat.S_ISREG((source / "manifest.jsonl").lstat().st_mode))
-    before = source.lstat()
-    destination = path.parent / ("wbpack-" + secrets.token_hex(16))
-    require(not os.path.lexists(destination))
-    # Commit the final name and inode to the data child before making that
-    # name visible. A crash on either side leaves an identifiable copy.
-    os.setxattr(source, MARK, marker(source, destination.name), os.XATTR_CREATE, follow_symlinks=False)
-    os.removexattr(path, RESERVED, follow_symlinks=False)
-    source.rename(destination)
-    try:
-        require(os.path.samestat(before, destination.lstat()) and size(path.parent, destination) <= budget)
-        require(owned(destination))
-        return destination
-    except BaseException:
-        if os.path.samestat(before, destination.lstat()) and not os.path.lexists(source):
-            destination.rename(source)
-        raise
-
-
 def candidates(cfg):
     """Return a read-only inventory of stale, marked copies, never delete them.
 
