@@ -1,0 +1,201 @@
+.dialect-fields {
+  container-type: inline-size;
+  line-height: 1.5;
+}
+#project-fields .dialect-fields fieldset {
+  position: relative;
+  margin-top: 17px;
+}
+#project-fields .dialect-fields legend {
+  font-size: 14px;
+  line-height: 1.6;
+  margin-bottom: 8px;
+  max-width: 100%;
+}
+#project-fields .dialect-fields legend small {
+  font-size: 12px;
+}
+.df-index {
+  display: inline-block;
+  width: 20px;
+  margin-right: 7px;
+  line-height: 20px;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--accent-soft);
+  color: var(--brand);
+  border-radius: 6px;
+}
+.df-note {
+  margin: 0 0 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: #fcf3de;
+  color: #784917;
+  font-size: 13px;
+}
+.df-options {
+  display: grid;
+  gap: 6px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.df-cols-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.df-cols-5 {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+.df-options label {
+  position: relative;
+  margin: 0;
+  display: grid;
+  min-width: 0;
+}
+.df-options input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.df-options label > span {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  padding: 7px 11px;
+  min-height: 44px;
+  border: 1px solid #d7e0db;
+  border-radius: 9px;
+  color: var(--ink);
+  font-weight: 500;
+  text-wrap: balance;
+}
+.df-options label small {
+  color: var(--muted);
+  font-weight: 400;
+  font-size: 12px;
+}
+.df-cols-3 label > span,
+.df-cols-5 label > span {
+  text-align: center;
+  padding: 6px 4px;
+}
+.df-cols-5 label > span {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  align-items: center;
+}
+.df-cols-5 label strong {
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+}
+.df-options input:disabled {
+  cursor: not-allowed;
+}
+.df-options input:disabled + span {
+  background: #f7f8f6;
+  color: var(--muted);
+}
+.df-options input:enabled:hover + span {
+  border-color: var(--brand);
+}
+.df-options input:checked + span {
+  color: white;
+  background: var(--brand);
+  border-color: var(--brand);
+  font-weight: 600;
+}
+.df-options input:checked + span small {
+  color: #e9f6ee;
+}
+.df-options input:focus-visible + span {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+.df-cols-6 label > span {
+  display: grid;
+  grid-template-columns: 16px 1fr;
+  align-items: center;
+  gap: 8px;
+}
+.df-cols-6 label > span::before {
+  content: '';
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  line-height: 14px;
+  height: 14px;
+  font-size: 12px;
+  text-align: center;
+}
+.df-cols-6 input:checked + span::before {
+  content: '✓';
+}
+.df-rubric {
+  font-size: 12px;
+  color: var(--muted);
+}
+.df-rubric summary {
+  width: fit-content;
+  padding: 4px 0;
+  color: var(--brand);
+  cursor: pointer;
+}
+.df-rubric div {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: 8em minmax(0, 1fr);
+  padding: 5px 0;
+  border-top: 1px solid var(--line);
+}
+.df-locked {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 0;
+  color: var(--muted);
+  border-bottom: 1px solid var(--line);
+}
+.df-locked strong {
+  color: var(--ink);
+}
+@container (max-width: 430px) {
+  #project-fields .dialect-fields legend small {
+    display: block;
+    margin: 3px 0 0;
+  }
+  .df-options {
+    gap: 5px;
+  }
+  .df-cols-5 label > span {
+    padding: 6px 2px;
+    font-size: 12px;
+  }
+  .df-cols-6,
+  [data-field='turing_guess'] .df-options {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  [data-field='turing_guess'] label > span {
+    flex-flow: row wrap;
+    align-items: center;
+    gap: 3px 8px;
+  }
+}
+@container (max-width: 305px) {
+  .df-cols-4 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .df-cols-5 {
+    gap: 3px;
+  }
+}
+@media (forced-colors: active) {
+  .df-options input:checked + span {
+    outline: 3px solid Highlight;
+    outline-offset: -3px;
+  }
+}

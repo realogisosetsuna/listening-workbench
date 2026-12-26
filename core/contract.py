@@ -105,7 +105,7 @@ def validate_task(task):
     check(text(task.get("title"), 160), "任务名称格式错误")
     check(task.get("description", "") == "" or text(task["description"], 8000), "任务说明格式错误")
     check(type(task.get("shuffle", True)) is bool, "shuffle 必须是布尔值")
-    check(task.get("renderer", "standard") in ("standard", "custom"), "未知渲染方式")
+    check(task.get("renderer", "standard") in ("standard", "custom", "dialect"), "未知渲染方式")
     validate_steps(task.get("steps"))
 
 

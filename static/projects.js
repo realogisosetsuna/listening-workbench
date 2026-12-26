@@ -16,6 +16,7 @@ window.createProjects = function ({
   table,
 }) {
   const $ = (id) => document.getElementById('project-' + id);
+  const study = window.createDialectStudy({ el, button, dev, writable });
   const clone = (value) => JSON.parse(JSON.stringify(value));
   const path = (project) => '/api/projects/' + encodeURIComponent(project.id);
   const itemPath = (row) => path(row.project) + '/items/' + row.view.number;
@@ -162,6 +163,7 @@ window.createProjects = function ({
   }
 
   function release() {
+    study.clear();
     if (!current) return;
     const old = current;
     current = null;
@@ -201,9 +203,53 @@ window.createProjects = function ({
     if ($('stats-dialog').open) $('stats-dialog').close();
   }
 
+  function dialectList() {
+    const choices = entries.filter((p) => p.renderer === 'dialect');
+    if (!choices.length) throw new Error('当前访问码未开放方言听评。');
+    release();
+    history.replaceState(null, '', '#study=dialect');
+    study.choose(choices, (p) => transition(() => open(p.id)));
+  }
+
   async function open(slug) {
     const project = entries.find((p) => p.id === slug);
     if (!project) throw new Error('当前任务不可访问，请检查链接和访问码。');
+    if (project.renderer === 'dialect' && !dev() && writable()) {
+      const serial = ++loadSerial;
+      const url = path(project) + '/enrollment';
+      const profile = await api(url);
+      if (serial !== loadSerial || state.sessionInvalid) return;
+      if (profile.version !== project.version) throw new Error('任务版本已更新，请返回大厅后重试。');
+      if (!profile.headphones_confirmed) {
+        release();
+        history.replaceState(null, '', link(project));
+        study.enroll(
+          project,
+          async (level) => {
+            if (serial !== loadSerial || state.sessionInvalid || state.busy) return;
+            state.busy = true;
+            $('welcome').inert = true;
+            try {
+              await api(url, {
+                method: 'PUT',
+                retries: 1,
+                body: JSON.stringify({
+                  version: project.version,
+                  native_proficiency: level,
+                  headphones_confirmed: true,
+                }),
+              });
+              if (serial === loadSerial && !state.sessionInvalid) await load(project, project.resume || 1);
+            } finally {
+              $('welcome').inert = false;
+              state.busy = false;
+            }
+          },
+          dialectList
+        );
+        return;
+      }
+    }
     await load(project, project.resume || 1);
   }
 
@@ -250,6 +296,15 @@ window.createProjects = function ({
     $('error').hidden = true;
     status('');
     notice('');
+    if (view.renderer === 'dialect') {
+      row.clock = study.clock(row);
+      study.question(row, (number) => {
+        if (!live(row) || number === row.view.number) return;
+        guarded(async () => {
+          if (await flush(row)) await load(row.project, number);
+        });
+      });
+    }
     if (discardLocal) persist(row);
     else restore(row);
     renderPlayers(row);
@@ -285,6 +340,7 @@ window.createProjects = function ({
       header.append(el('strong', track.label), badge);
       box.append(header, player, retry);
       $('tracks').append(box);
+      if (row.clock) study.transport(row, track, player, box, () => play(row, track.id));
       let busy = false,
         objectURL;
       function update() {
@@ -388,6 +444,7 @@ window.createProjects = function ({
 
   function snapshot(row, confirm = false) {
     return {
+      ...row.clock?.snapshot(),
       version: row.view.version,
       revision: row.view.revision,
       heard: [...row.heard],
@@ -426,6 +483,7 @@ window.createProjects = function ({
       conflict(row, row.view, saved);
       return;
     }
+    row.clock?.restore(saved);
     row.draft = saved.values;
     row.heard = new Set([...row.view.heard, ...saved.heard]);
     changed(row);
@@ -454,6 +512,8 @@ window.createProjects = function ({
           if (!live(row) || state.busy) return;
           row.conflict = false;
           alert.hidden = true;
+          row.clock?.restore(remote);
+          row.clock?.restore(saved);
           row.view = remote;
           row.draft = saved.values;
           row.heard = new Set([...remote.heard, ...saved.heard]);
@@ -512,6 +572,8 @@ window.createProjects = function ({
           remote.version === action.version &&
           remote.revision === action.revision + 1 &&
           remote.step_index === row.view.step_index + Number(confirm) &&
+          (!row.clock ||
+            (remote.listen_ms === action.listen_ms && remote.elapsed_ms === action.elapsed_ms)) &&
           same(content, confirm ? remote.locked : remote.draft) &&
           same([...remote.heard].sort(), [...action.heard].sort());
         if (!accepted) {
@@ -899,6 +961,11 @@ window.createProjects = function ({
       row.tracks.length > 1
         ? '可随时重听。播放一段时其他音轨会自动暂停。'
         : '可重复播放。按空格键播放或暂停。';
+    if (row.clock)
+      $('help').textContent =
+        '请先听参考原声，再听' +
+        (row.tracks.length === 2 ? '待评语音' : '语音 A 和 B') +
+        '。可重听，空格键播放或暂停。';
     $('prompt').textContent = !writable()
       ? '试听导航'
       : view.done
@@ -918,7 +985,10 @@ window.createProjects = function ({
           : '提交，下一题 →';
     const locked = $('locked');
     locked.replaceChildren();
-    if (writable() && Object.keys(view.locked).length) {
+    if (row.clock && writable() && view.done) {
+      window.renderDialectFields({ box: locked, view, draft: view.locked, readOnly: true });
+      if (project.reviewed === view.count) study.completed();
+    } else if (writable() && Object.keys(view.locked).length) {
       const box = el('details', null, 'methodology');
       box.open = view.done;
       box.append(el('summary', '已确认的答案'));
@@ -932,7 +1002,19 @@ window.createProjects = function ({
     row.custom = null;
     $('fields').replaceChildren();
     if (writing) {
-      if (view.renderer === 'custom') mount(row);
+      if (row.clock) {
+        window.renderDialectFields({
+          box: $('fields'),
+          view,
+          draft: row.draft,
+          readOnly: false,
+          onChange(values) {
+            if (!canEdit(row) || !ready(row)) return;
+            row.draft = values;
+            changed(row);
+          },
+        });
+      } else if (view.renderer === 'custom') mount(row);
       else view.step.fields.forEach((f, i) => $('fields').append(renderField(row, f, i)));
     }
     sync(row);
@@ -1047,5 +1129,5 @@ window.createProjects = function ({
       event.returnValue = '';
     }
   });
-  return { refresh, available, cards, open, close, invalidate, beforeLeave, pause };
+  return { refresh, available, cards, dialectList, open, close, invalidate, beforeLeave, pause };
 };

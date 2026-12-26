@@ -359,10 +359,12 @@
     const params = new URLSearchParams(location.hash.slice(1));
     const taskId = params.get('task'),
       projectId = params.get('project');
-    await showHall(!!(taskId || projectId), false);
-    if (projectId) {
+    const dialectStudy = params.get('study') === 'dialect';
+    await showHall(!!(taskId || projectId || dialectStudy), false);
+    if (projectId || dialectStudy) {
       try {
-        await projects.open(projectId);
+        if (projectId) await projects.open(projectId);
+        else projects.dialectList();
       } catch (e) {
         history.replaceState(null, '', location.pathname + location.search);
         fail(e);

@@ -1,0 +1,304 @@
+/* Shared, accessible study shell. The rating components live in dialect-fields.css. */
+#project-page.study-start {
+  max-width: 960px;
+  margin-top: clamp(24px, 7vh, 76px);
+}
+.study-start :is(.project-layout, .project-index, .project-tools, #project-alert) {
+  display: none;
+}
+.study-choices,
+.study-entry {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+  margin-top: 28px;
+}
+.study-choice {
+  display: grid;
+  gap: 12px;
+  text-align: left;
+  padding: 24px;
+  border-radius: 16px;
+  background: linear-gradient(130deg, #fff 65%, #eaf3eb);
+}
+.study-choice:hover {
+  border-color: var(--brand);
+  transform: translateY(-2px);
+}
+.study-choice strong {
+  font-size: 26px;
+  font-family: 'Noto Serif SC', serif;
+}
+.study-choice small {
+  letter-spacing: 0.14em;
+  color: var(--muted);
+}
+.study-choice span {
+  font-size: 13px;
+  color: var(--brand);
+}
+.study-entry {
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+  align-items: start;
+}
+.study-entry fieldset {
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+.study-entry legend {
+  font-size: 18px;
+  color: var(--ink);
+  font-weight: 600;
+  padding: 0;
+}
+.study-entry label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 11px 12px;
+  font-size: 14px;
+  cursor: pointer;
+  margin: 10px 0 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.study-entry label:has(:checked) {
+  border-color: var(--brand);
+  background: var(--accent-soft);
+  color: var(--brand);
+}
+.study-entry .study-check {
+  border-color: transparent;
+  padding-left: 2px;
+}
+.study-entry .study-check:has(:checked) {
+  border-color: transparent;
+  background: none;
+}
+.study-rules p {
+  margin: 11px 0;
+  color: #4b635c;
+  line-height: 1.85;
+}
+.study-note,
+.study-tip {
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: #fff3dd;
+  color: #75481d;
+  margin-top: 18px;
+}
+.study-note p {
+  color: inherit;
+  font-size: 13px;
+  margin: 4px 0 0;
+}
+.study-actions {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 20px;
+}
+#project-page.study-active {
+  margin-top: 20px;
+}
+#project-stage {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin: 14px 0;
+}
+#project-stage > span,
+#project-stage > button {
+  color: #526b64;
+  padding: 5px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+#project-stage > [aria-current] {
+  color: #fff;
+  background: var(--brand);
+  border-color: var(--brand);
+  font-weight: 600;
+}
+.study-jump {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+#project-stage .study-jump input {
+  width: 5em;
+}
+#project-stage .study-jump :is(input, button) {
+  padding: 4px 10px;
+  font-size: 13px;
+}
+.study-active .project-index {
+  margin: 14px 0;
+}
+.study-active .project-track {
+  margin-top: 10px;
+  padding: 10px 14px;
+}
+.study-active .project-track.playing {
+  background: #eff8f2;
+}
+#project-target {
+  background: #eff5ef;
+  margin: 12px 0 14px;
+  padding: 14px 16px;
+  border-radius: 10px;
+}
+#project-target small {
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  color: #477460;
+}
+#project-target p {
+  font-weight: 500;
+  font-size: 18px;
+  line-height: 1.7;
+  margin-top: 4px;
+}
+#project-target .study-rest {
+  font-size: 13px;
+  color: #805229;
+}
+.study-transport {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.study-transport button {
+  font-size: 13px;
+  min-height: 40px;
+  padding: 5px 13px;
+  background: var(--accent-soft);
+  border: 0;
+  min-width: 76px;
+  flex-shrink: 0;
+  color: var(--brand);
+  font-weight: 600;
+}
+.study-transport button:hover,
+.playing .study-transport button {
+  color: white;
+  background: var(--brand);
+}
+.study-transport progress {
+  min-width: 0;
+  width: auto;
+  flex: 1;
+  height: 6px;
+  border-radius: 10px;
+  accent-color: var(--brand);
+  appearance: none;
+  border: 0;
+  overflow: hidden;
+}
+.study-transport progress::-webkit-progress-bar {
+  background: #e8eee9;
+}
+.study-transport progress::-webkit-progress-value {
+  background: var(--brand);
+}
+.study-transport span {
+  color: #516a61;
+  font-size: 12px;
+  white-space: nowrap;
+}
+#project-page.study-active #project-gate {
+  color: #566861;
+  margin: 8px 0 0;
+}
+.study-active #project-status {
+  font-size: 12px;
+}
+@media (max-width: 880px) {
+  .study-entry,
+  .study-choices {
+    grid-template-columns: 1fr;
+    gap: 12px;
+    margin-top: 16px;
+  }
+  .study-entry .card {
+    margin-bottom: 0;
+  }
+  .study-choice {
+    padding: 16px 18px;
+    grid-template-columns: 1fr auto;
+    align-items: center;
+  }
+  .study-choice small {
+    display: none;
+  }
+  .study-choice strong {
+    font-size: 20px;
+  }
+  .study-entry label {
+    font-size: 13px;
+  }
+  .study-rules p {
+    font-size: 13px;
+    line-height: 1.65;
+    margin: 6px 0;
+  }
+  .study-note {
+    margin-top: 12px;
+    padding: 10px 12px;
+  }
+  #project-stage {
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  #project-stage > span,
+  #project-stage > button {
+    font-size: 12px;
+    padding: 6px 4px;
+    flex: 1;
+    text-align: center;
+    white-space: nowrap;
+  }
+  .study-jump {
+    flex-basis: 100%;
+    justify-content: end;
+    margin-top: 4px;
+  }
+  #project-target {
+    padding: 10px 12px;
+    margin: 8px 0;
+  }
+  #project-target p {
+    font-size: 16px;
+  }
+  .study-active .project-track {
+    padding: 9px 10px;
+  }
+  .study-transport {
+    gap: 7px;
+    margin-top: 5px;
+  }
+  .study-transport button {
+    min-width: 66px;
+    padding: 6px 8px;
+  }
+  .study-actions button {
+    font-size: 13px;
+    padding: 9px;
+  }
+  .study-active .project-audio {
+    margin-bottom: 12px;
+  }
+}
+@media (max-width: 360px) {
+  #project-stage > span,
+  #project-stage > button {
+    font-size: 11px;
+    letter-spacing: -0.04em;
+  }
+}

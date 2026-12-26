@@ -25,6 +25,96 @@ def play_all(page, count):
         expect(page.locator("#project-heard")).to_have_text(f"已听 {i + 1} / {count}")
 
 
+def dialect_checks(page, base):
+    """Use visible controls in a synthetic session, including reload and a skipped clip."""
+    page.goto(f"{base}/?test=dialect#study=dialect")
+    expect(page.locator(".study-choice")).to_have_count(3)
+    page.locator(".study-choice").filter(has_text="上海话").click()
+    go = page.locator("#study-start")
+    page.check("[value=non_native_excluded]")
+    expect(go).to_be_disabled()
+    expect(page.locator(".study-tip")).to_be_visible()
+    page.check("[value=native_daily_speaker]")
+    expect(go).to_be_disabled()
+    page.check("[name=headphones_confirmed]")
+    go.click()
+
+    def answer(key, value):
+        return page.locator(f'[name=answer-{key}][value="{value}"]')
+
+    def play(i, count):
+        page.locator(".study-transport button").nth(i).click()
+        expect(page.locator("#project-heard")).to_have_text(f"已听 {i + 1} / {count}")
+
+    def fits():
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+
+    submit = page.locator("#project-next")
+    players = page.locator("#project-tracks audio")
+    expect(players).to_have_count(2)
+    expect(players.first).to_have_attribute("src", re.compile("^blob:"))
+    # Seeking to the last part cannot satisfy the played-range check.
+    players.first.evaluate("""async p => {
+      if (!p.readyState) await new Promise(resolve => p.onloadedmetadata = resolve);
+      p.currentTime = p.duration / 2;
+      await p.play();
+    }""")
+    expect(page.locator(".project-track").first).to_contain_text("有跳过")
+    expect(submit).to_be_disabled()
+    play(0, 2)
+    expect(answer("naturalness", 3)).to_be_disabled()
+    play(1, 2)
+    submit.click()
+    expect(page.locator("#project-error")).to_contain_text("请完成")
+    answer("naturalness", 3).check()
+    tag = answer("defect_tags", "audio_artifact")
+    tag.check()
+    answer("naturalness", 4).check()
+    expect(tag).to_be_hidden()
+    answer("word_accuracy", "C_minor_error").check()
+    expect(tag).not_to_be_checked()
+    answer("word_accuracy", "B_dialect_equiv").check()
+    expect(tag).to_be_hidden()
+    page.click("#project-save")
+    expect(page.locator("#project-status")).to_contain_text("同步")
+    page.reload()
+    expect(answer("word_accuracy", "B_dialect_equiv")).to_be_checked()
+    expect(answer("naturalness", 4)).to_be_checked()
+    answer("dialect_authenticity", 5).check()
+    answer("speaker_similarity", 4).check()
+    answer("real_vs_ai_guess", "unsure").check()
+    fits()
+    submit.click()
+    expect(page.locator("#project-current")).to_have_text("第 2 / 3 题")
+    page.reload()
+    expect(page.locator("[data-field=turing_guess]")).to_be_visible()
+    expect(page.locator("[data-field=error_comparison]")).to_have_count(0)
+    play(0, 3)
+    play(1, 3)
+    expect(submit).to_be_disabled()
+    play(2, 3)
+    answer("turing_guess", "A_is_human").check()
+    answer("cmos_preference", -2).check()
+    answer("timbre_preference", "tie").check()
+    submit.click()
+    expect(page.locator("[data-field=error_comparison]")).to_be_visible()
+    expect(page.locator("[data-field=turing_guess]")).to_have_count(0)
+    page.set_viewport_size({"width": 320, "height": 780})
+    fits()
+    for i in range(3):
+        play(i, 3)
+    answer("cmos_preference", 2).check()
+    answer("timbre_preference", "B_closer").check()
+    answer("error_comparison", "A_has_error").check()
+    submit.click()
+    expect(page.locator("#project-intro")).to_contain_text("已完成全部")
+    expect(page.locator("#project-save")).to_be_hidden()
+    items = [page.request.get(base + f"/api/projects/dialect-shanghai/items/{n}").json() for n in (1, 2, 3)]
+    assert all(0 < i["listen_ms"] <= i["elapsed_ms"] and i["done"] for i in items)
+    assert not items[0]["locked"].get("defect_tags")
+    assert [i["locked"]["cmos_preference"] for i in items[1:]] == [-2, 2]
+
+
 def checks(browser, base, codes):
     errors = []
     page = browser.new_page(viewport={"width": 1100, "height": 820})
@@ -115,14 +205,22 @@ def checks(browser, base, codes):
     expect(page.locator("#project-current")).to_have_text("第 2 / 3 题")
     assert page.request.get(base + "/api/projects/custom/items/1").json()["locked"]["distance"] == 3
 
+    dialect_checks(page, base)
     page.click("#logout")
     expect(page.locator("#login-button")).to_be_visible()
     login("listener")
     open_project("single")
     expect(page.locator("#project-save")).to_be_hidden()
     expect(page.locator("[data-field=transcript]")).to_have_count(0)
+    open_project("dialect-chuanyu")
+    page.locator("#project-stage > button").last.click()
+    expect(page.locator("#project-current")).to_have_text("第 3 / 3 题")
+    expect(page.locator("#project-save")).to_be_hidden()
+    expect(page.locator("#project-fields input")).to_have_count(0)
     assert not errors, errors
-    print("Browser passed · six projects, audio, drafts, locked steps, iframe and listener mode")
+    print(
+        "Browser passed · three dialect templates, six other projects, audio, drafts, locked steps, iframe and listener mode"
+    )
 
 
 def main():
