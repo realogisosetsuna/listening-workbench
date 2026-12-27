@@ -3,8 +3,6 @@
 // All content comes from the authenticated project list or the current blind item.
 window.createDialectStudy = function ({ el, button, writable, dev }) {
   const $ = (key) => document.getElementById('project-' + key);
-  const single = 'm1_full_5dim';
-  const turing = 'm2_turing_and_preference';
   const name = (p) => p.title.split(' · ')[0];
   const examples = {
     'dialect-shanghai': '“不知道”说成“勿晓得”',
@@ -27,7 +25,10 @@ window.createDialectStudy = function ({ el, button, writable, dev }) {
   }
 
   function choose(projects, enter) {
-    const container = welcome('三地方言语音盲评', '请选择你最熟悉的方言。每套题独立保存，可分次完成。');
+    const container = welcome(
+      '三地方言语音盲评',
+      '选择你最熟悉的方言。每题听两段录音，只评价第二段。可以分次完成。'
+    );
     const group = el('div', null, 'study-choices');
     for (const p of projects) {
       const option = button('', () => enter(p), 'study-choice');
@@ -103,15 +104,11 @@ window.createDialectStudy = function ({ el, button, writable, dev }) {
     const aside = el('aside', null, 'card study-rules');
     const actual = project.count === 100;
     aside.append(
-      el('div', actual ? '100 题 · 约 30–35 分钟' : '体验版 · 合成测试音', 'eyebrow'),
-      el('h2', '先听原声，再作判断'),
-      el(
-        'p',
-        actual
-          ? '先完成 70 道单条评分，再比较 30 组语音。所有音频都听完后解锁评分。'
-          : '用三道示例题体验不同的评分方式。'
-      ),
-      el('p', '可重复播放。请用同一代号继续作答。每题提交后锁定，未提交的选择会自动保存。')
+      el('div', actual ? '100 题 · 约 25–30 分钟' : '体验版 · 合成测试音', 'eyebrow'),
+      el('h2', '每题只评价第二段语音'),
+      el('p', '先听参考原声，记住说话人的音色。对照目标文本，听完第二段再评分。'),
+      el('p', '请评价方言地道度、自然度和音色相似度，再判断字词是否准确、听起来像真人还是合成。'),
+      el('p', '可反复听，草稿自动保存。提交后不能修改。中途离开时，用同一代号登录即可继续。')
     );
     const note = el('div', null, 'study-note');
     note.append(
@@ -130,7 +127,7 @@ window.createDialectStudy = function ({ el, button, writable, dev }) {
 
   function clear() {
     $('page').classList.remove('study-start', 'study-active');
-    for (const key of ['welcome', 'stage', 'target']) {
+    for (const key of ['welcome', 'jump']) {
       $(key).hidden = true;
       $(key).replaceChildren();
     }
@@ -138,25 +135,18 @@ window.createDialectStudy = function ({ el, button, writable, dev }) {
 
   function question(row, jump) {
     const { view } = row;
-    const isSingle = view.question_template === single;
-    const isTuring = view.question_template === turing;
-    const phase = isSingle ? 0 : isTuring ? 1 : 2;
-    const phases = ['单条评分', '真假与偏好', '双音对比'];
-    const starts = view.count === 100 ? [1, 71, 89] : [1, 2, 3];
     $('page').classList.add('study-active');
-    $('intro').textContent = isSingle
-      ? '听辨方言、自然度与音色，再对照文字判断。'
-      : isTuring
-        ? 'A 与 B 中有一条是真人原声，另一条是 AI 合成，左右顺序已随机打乱。'
-        : 'A 与 B 均由同一参考原声和目标文本生成，左右顺序已随机打乱。';
-    const stage = $('stage');
-    stage.hidden = false;
-    phases.forEach((text, i) => {
-      const label = i + 1 + '　' + text;
-      const node = !writable() || dev() ? button(label, () => jump(starts[i])) : el('span', label);
-      if (phase === i) node.setAttribute('aria-current', 'step');
-      stage.append(node);
-    });
+    $('intro').textContent = writable()
+      ? '先听原声，记住说话人的音色。只给第二段语音打分。'
+      : '试听时可按题号跳转，播放不会写入答卷。';
+    if (
+      writable() &&
+      !dev() &&
+      [26, 51, 76].includes(view.number) &&
+      row.project.reviewed === view.number - 1
+    ) {
+      $('intro').textContent = '已完成 ' + (view.number - 1) + ' 题，进度已保存。可以休息一下再继续。';
+    }
     if (dev() || !writable()) {
       const form = el('form', null, 'study-jump');
       const input = el('input');
@@ -170,21 +160,9 @@ window.createDialectStudy = function ({ el, button, writable, dev }) {
         event.preventDefault();
         jump(input.valueAsNumber);
       };
-      form.append(input, el('button', '跳至'));
-      stage.append(form);
-    }
-    const target = $('target');
-    target.hidden = false;
-    target.append(el('small', '目标文本'), el('p', view.target_text));
-    if (
-      writable() &&
-      !dev() &&
-      [26, 51, 76].includes(view.number) &&
-      row.project.reviewed === view.number - 1
-    ) {
-      target.append(
-        el('p', '已完成 ' + (view.number - 1) + ' 题，进度已保存。可以休息一下再继续。', 'study-rest')
-      );
+      form.append(input, el('button', '跳转'));
+      $('jump').hidden = false;
+      $('jump').append(form);
     }
   }
 
@@ -241,7 +219,13 @@ window.createDialectStudy = function ({ el, button, writable, dev }) {
   }
 
   // Deliberately no seek bar. The host still checks played ranges on ended.
-  function transport(row, track, player, box, toggle) {
+  function transport(row, track, player, box, toggle, updateBadge) {
+    if (track.role === 'target') {
+      const target = el('div');
+      target.id = 'project-target';
+      target.append(el('small', '目标文本'), el('p', row.view.target_text));
+      box.before(target);
+    }
     player.hidden = true;
     player.controls = false;
     player.addEventListener('playing', () => row.clock.start());
@@ -285,7 +269,10 @@ window.createDialectStudy = function ({ el, button, writable, dev }) {
     });
     for (const event of ['loadstart', 'loadedmetadata', 'play', 'pause', 'ended', 'timeupdate'])
       player.addEventListener(event, update);
-    track.refresh = update;
+    track.refresh = () => {
+      update();
+      if (player.src && !player.error) updateBadge();
+    };
     update();
   }
   return { choose, enroll, clear, question, completed, clock, transport };

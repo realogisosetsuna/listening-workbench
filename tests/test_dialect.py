@@ -1,4 +1,4 @@
-"""Check the three dialect panels, enrollment and saved responses on generated signals."""
+"""Check the unified dialect form, enrollment and saved responses on generated signals."""
 
 import hashlib
 import json
@@ -56,7 +56,6 @@ class DialectTests(unittest.TestCase):
             confirm=True,
             listen_ms=2600,
             elapsed_ms=9000,
-            **(dict(candidate_ids=heard[1:]) if len(heard) == 3 else {}),
         )
 
     def test_prerequisites_and_idempotent_enrollment(self):
@@ -99,6 +98,8 @@ class DialectTests(unittest.TestCase):
         self.assertEqual(listener.get(BASE + "/items/3").status_code, 200)
         self.assertEqual(listener.put(PROFILE, json=self.form).status_code, 403)
         self.assertEqual(listener.put(url, json=answer).status_code, 403)
+        self.assertEqual(listener.get(BASE + "/export").status_code, 403)
+        self.assertEqual(listener.get(BASE + "/stats").status_code, 403)
         dev = self.login("developer")
         self.assertEqual(dev.get(BASE + "/items/3").status_code, 200)
         url, answer = self.snapshot(dev, 1, SINGLE)
@@ -136,80 +137,63 @@ class DialectTests(unittest.TestCase):
         self.assertEqual((result["listen_ms"], result["elapsed_ms"]), (6100, 15000))
         self.assertEqual(c.get("/api/projects").json["projects"][0]["resume"], 2)
 
-    def test_stable_pair_order_and_scoring_export(self):
+    def test_uniform_blind_questions_and_export(self):
         c = self.login(enroll=True)
-        first_url, first = self.snapshot(c, 1, SINGLE)
-        self.assertTrue(c.put(first_url, json=first).json["done"])
-        for n, template, values in (
-            (
-                2,
-                dialect.TURING,
-                dict(turing_guess="B_is_human", cmos_preference=-2, timbre_preference="A_closer"),
-            ),
-            (
-                3,
-                dialect.PAIRED,
-                dict(error_comparison="B_has_error", cmos_preference=2, timbre_preference="tie"),
-            ),
-        ):
-            url, answer = self.snapshot(c, n, values)
+        projects = c.get("/api/projects").json["projects"]
+        self.assertIn("五项评价", projects[0]["description"])
+        for n in (1, 2, 3):
+            url, answer = self.snapshot(c, n, SINGLE)
             item = c.get(url).json
-            self.assertEqual(item["question_template"], template)
+            self.assertEqual(item["question_template"], "m1_full_5dim")
             self.assertTrue(item["target_text"])
             self.assertNotIn("track_map", item)
             for track in item["tracks"]:
                 self.assertEqual(track.keys(), {"id", "role", "duration", "url"})
-            self.assertEqual([t["role"] for t in item["tracks"]], ["reference", "candidate", "candidate"])
+            self.assertEqual([t["role"] for t in item["tracks"]], ["reference", "target"])
             self.assertEqual(self.login().get(url).json["tracks"], item["tracks"])
-            self.assertEqual(c.put(url, json=dict(answer, heard=answer["heard"][1:])).status_code, 400)
-            a, b = answer["candidate_ids"]
-            for ids in ([b, a], [a, a], None):
-                self.assertEqual(
-                    c.put(url, json=dict(answer, candidate_ids=ids, confirm=False)).status_code, 400
-                )
-            if n == 3:
-                bad = dict(values, turing_guess="A_is_human")
-                self.assertEqual(c.put(url, json=dict(answer, values=bad)).status_code, 400)
+            for partial in (answer["heard"][1:], answer["heard"][:1]):
+                self.assertEqual(c.put(url, json=dict(answer, heard=partial)).status_code, 400)
             self.assertTrue(c.put(url, json=answer).json["done"])
             row = self.login("developer").get(BASE + "/export").json["answers"][-1]
-            self.assertEqual([t["source"] for t in row["track_map"]], ["ref", "A", "B"])
+            self.assertEqual([t["source"] for t in row["track_map"]], ["ref", "eval"])
             for track in row["track_map"]:
                 self.assertRegex(track["sha256"], r"^[a-f0-9]{64}$")
             self.assertEqual([t["id"] for t in row["track_map"]], answer["heard"])
             self.assertEqual(row["native_proficiency"], self.form["native_proficiency"])
             self.assertTrue(row["headphones_confirmed"])
-            self.assertEqual(row["state"]["locked"], values)
-            scores = row["state"]["by_track"]
-            if n == 2:
-                self.assertEqual(scores[a], dict(cmos_preference=2, turing_guess=-1, timbre_preference=1))
-                self.assertEqual(scores[b], dict(cmos_preference=-2, turing_guess=1, timbre_preference=-1))
-            else:
-                self.assertEqual(
-                    scores[a], dict(cmos_preference=-2, error_comparison=False, timbre_preference=0)
-                )
-                self.assertEqual(
-                    scores[b], dict(cmos_preference=2, error_comparison=True, timbre_preference=0)
-                )
+            self.assertEqual(row["state"]["locked"], SINGLE)
+            self.assertNotIn("by_track", row["state"])
 
-    def test_swapped_candidates_and_ties(self):
-        values = dict(turing_guess="indistinguishable", cmos_preference=0)
-        a, b = "left-id", "right-id"
-        self.assertEqual(dialect.by_track([a, b], values)[b], dict(turing_guess=0, cmos_preference=0))
-        before = dialect.by_track([a, b], dict(cmos_preference=1, error_comparison="A_has_error"))
-        after = dialect.by_track([b, a], dict(cmos_preference=-1, error_comparison="B_has_error"))
-        self.assertEqual(before, after)
-
-    def test_manifest_cannot_reorder_or_override_the_paired_template(self):
-        manifest = Path(self.binding["root"]) / "manifest.jsonl"
-        single, pair, last = map(json.loads, manifest.read_text().splitlines())
-        ref, a, b = pair["tracks"]
+    def test_reject_incomplete_or_paired_answers(self):
+        c = self.login(enroll=True)
+        url, answer = self.snapshot(c, 1, SINGLE)
+        for name in SINGLE:
+            partial = {k: v for k, v in SINGLE.items() if k != name}
+            self.assertEqual(c.put(url, json=dict(answer, values=partial)).status_code, 400)
         for change in (
-            dict(tracks=[ref, b, a]),
+            dict(values=dict(SINGLE, cmos_preference=1)),
+            dict(values=dict(SINGLE, turing_guess="A_is_human")),
+            dict(candidate_ids=answer["heard"]),
+        ):
+            self.assertEqual(c.put(url, json={**answer, **change}).status_code, 400)
+        self.assertEqual(c.get(url).json["revision"], 0)
+
+    def test_manifest_cannot_reorder_or_override_the_single_template(self):
+        manifest = Path(self.binding["root"]) / "manifest.jsonl"
+        first, second, last = map(json.loads, manifest.read_text().splitlines())
+        ref, target = second["tracks"]
+        a = dict(target, id="A", role="candidate")
+        b = dict(target, id="B", role="candidate")
+        for change in (
+            dict(tracks=[target, ref]),
+            dict(tracks=[ref, a, b]),
+            dict(tracks=[ref, dict(target, role="candidate")]),
             dict(steps=[]),
             dict(private_data=True),
-            dict(question_template="other"),
+            dict(question_template="m2_mode_head_to_head"),
+            dict(question_template="m2_turing_and_preference", tracks=[ref, a, b]),
         ):
-            run.lines(manifest, [single, {**pair, **change}, last])
+            run.lines(manifest, [first, {**second, **change}, last])
             with self.assertRaises(ValueError):
                 load_project(server.CODE, SLUG, self.binding)
 
@@ -226,42 +210,69 @@ class DialectTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "演示题"):
             load_project(server.CODE, SLUG, self.binding)
 
-    def test_release_bound_to_version_and_hidden_from_volunteers(self):
+    def full_release(self):
         root = Path(self.binding["root"])
         manifest = root / "manifest.jsonl"
-        examples = {
-            row["question_template"]: row for row in map(json.loads, manifest.read_text().splitlines())
-        }
-        rows = []
-        for n in range(1, 101):
-            qid, template, _ = dialect.expected("shanghai", n)
-            rows.append(dict(examples[template], id=qid))
+        example = json.loads(manifest.read_text().splitlines()[0])
+        rows = [dict(example, id=f"m1_sh_q{n:03}") for n in range(1, 101)]
         run.lines(manifest, rows)
-        self.binding["version"] = "test-v2"
+        self.version = self.binding["version"] = "test-v2"
         run.write(self.root / "projects.json", {SLUG: self.binding})
-        release = root / "release.json"
-        run.write(release, dict(digest="invalid"))
-        with self.assertRaisesRegex(ValueError, "摘要"):
-            load_project(server.CODE, SLUG, self.binding)
         hashes = [
             hashlib.sha256((root / t["path"]).read_bytes()).hexdigest() for i in rows for t in i["tracks"]
         ]
+        digest = "a" * 64
+        run.write(
+            root / "release.json", dict(digest=digest, proof=proof(digest, manifest.read_bytes(), hashes))
+        )
+        return manifest, hashes
 
-        def bind(d):
-            run.write(release, dict(digest=d, proof=proof(d, manifest.read_bytes(), hashes)))
+    def test_upgrade_separates_versions_and_all_100_use_one_form(self):
+        c = self.login(enroll=True)
+        first_url, first = self.snapshot(c, 1, SINGLE)
+        self.assertTrue(c.put(first_url, json=first).json["done"])
+        self.full_release()
+        self.app = server.create_app(self.root, allowed_audio_roots=[self.root])
+        c = self.login()
+        self.assert_blocked(c, 1, "enrollment_required")
+        self.assertEqual(c.put(PROFILE, json=self.form).status_code, 409)
+        self.assertEqual(c.put(PROFILE, json=dict(self.form, version=self.version)).status_code, 200)
+        self.assertEqual(c.put(first_url, json=first).status_code, 409)
+        self.assertEqual(c.get("/api/projects").json["projects"][0]["reviewed"], 0)
+        self.assert_blocked(c, 71, "prior_items_required")
+        dev = self.login("developer")
+        self.assertEqual(dev.get(BASE + "/export").json["answers"], [])
+        for n in (1, 70, 71, 88, 89, 100):
+            url, answer = self.snapshot(dev, n, SINGLE)
+            item = dev.get(url).json
+            self.assertEqual(item["count"], 100)
+            self.assertEqual(item["question_template"], "m1_full_5dim")
+            self.assertEqual(item["step"]["listen"], ["reference", "target"])
+            self.assertEqual([t["role"] for t in item["tracks"]], ["reference", "target"])
+            self.assertTrue(dev.put(url, json=answer).json["done"])
+        rows = dev.get(BASE + "/export").json["answers"]
+        self.assertEqual([r["item"] for r in rows], [f"m1_sh_q{n:03}" for n in (1, 70, 71, 88, 89, 100)])
+        self.assertTrue(all(r["state"]["locked"] == SINGLE for r in rows))
+        self.assertTrue(all(r["role"] == "developer" for r in rows))
 
-        bind("a" * 64)
+    def test_release_bound_to_version_and_hidden_from_volunteers(self):
+        manifest, hashes = self.full_release()
+        release = manifest.parent / "release.json"
         self.app = server.create_app(self.root, allowed_audio_roots=[self.root])
         exported = self.login("developer").get(BASE + "/export").json
         self.assertEqual(exported["release_digest"], "a" * 64)
         self.assertEqual(exported["content_digest"], hashlib.sha256(manifest.read_bytes()).hexdigest())
         listener = self.login("listener")
-        for url in ("/api/projects", BASE + "/items/1"):
+        for url in ("/api/projects", BASE + "/items/1", BASE + "/items/71", BASE + "/items/100"):
             view = listener.get(url)
             self.assertEqual(view.status_code, 200)
             self.assertNotIn(b"digest", view.data)
             self.assertNotIn(b"sha256", view.data)
-        bind("b" * 64)
+        run.write(release, dict(digest="invalid"))
+        with self.assertRaisesRegex(ValueError, "摘要"):
+            load_project(server.CODE, SLUG, self.binding)
+        digest = "b" * 64
+        run.write(release, dict(digest=digest, proof=proof(digest, manifest.read_bytes(), hashes)))
         with self.assertRaisesRegex(ValueError, "新版本"):
             server.create_app(self.root, allowed_audio_roots=[self.root])
 
@@ -270,16 +281,15 @@ class DialectTests(unittest.TestCase):
             load_project(server.CODE, SLUG, self.binding)
 
     def test_fixed_order_and_dialect_identity(self):
-        rows = []
-        for n in range(1, 101):
-            qid, template, _ = dialect.expected("shanghai", n)
-            rows.append(dict(id=qid, question_template=template))
-        dialect.validate_sequence(SLUG, rows)
+        for slug, code in (("dialect-tianjin", "tj"), ("dialect-chuanyu", "cy"), (SLUG, "sh")):
+            rows = [dict(id=f"m1_{code}_q{n:03}", question_template="m1_full_5dim") for n in range(1, 101)]
+            dialect.validate_sequence(slug, rows)
         for slug, items in (
             ("dialect-tianjin", rows),
             (SLUG, rows[:-1]),
-            (SLUG, rows[:70] + [dict(rows[70], question_template=dialect.PAIRED)] + rows[71:]),
-            (SLUG, [rows[0], rows[88], rows[70]]),
+            (SLUG, rows[:70] + [dict(rows[70], question_template="m2_turing_and_preference")] + rows[71:]),
+            (SLUG, rows[:88] + [dict(rows[88], id="m2_sh_p019")] + rows[89:]),
+            (SLUG, rows[:98] + list(reversed(rows[98:]))),
         ):
             with self.assertRaises(ValueError):
                 dialect.validate_sequence(slug, items)

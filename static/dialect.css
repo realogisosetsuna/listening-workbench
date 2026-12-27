@@ -103,36 +103,32 @@
   margin-top: 20px;
 }
 #project-page.study-active {
-  margin-top: 20px;
+  margin-top: 16px;
 }
-#project-stage {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-  margin: 14px 0;
+#project-page.study-active .eyebrow {
+  display: none;
 }
-#project-stage > span,
-#project-stage > button {
-  color: #526b64;
-  padding: 5px 12px;
-  border-radius: 8px;
-  font-size: 13px;
+#project-page.study-active .project-actions {
+  padding-top: 12px;
+  margin-top: 16px;
 }
-#project-stage > [aria-current] {
-  color: #fff;
-  background: var(--brand);
-  border-color: var(--brand);
-  font-weight: 600;
+@media (min-width: 881px) {
+  #project-page.study-active .card {
+    padding: 18px 22px;
+  }
+  .study-active .workspace-heading h1 {
+    font-size: 24px;
+  }
 }
 .study-jump {
   display: flex;
   gap: 6px;
   margin-left: auto;
 }
-#project-stage .study-jump input {
+#project-jump .study-jump input {
   width: 5em;
 }
-#project-stage .study-jump :is(input, button) {
+#project-jump .study-jump :is(input, button) {
   padding: 4px 10px;
   font-size: 13px;
 }
@@ -148,7 +144,7 @@
 }
 #project-target {
   background: #eff5ef;
-  margin: 12px 0 14px;
+  margin: 12px 0;
   padding: 14px 16px;
   border-radius: 10px;
 }
@@ -161,11 +157,7 @@
   font-weight: 500;
   font-size: 18px;
   line-height: 1.7;
-  margin-top: 4px;
-}
-#project-target .study-rest {
-  font-size: 13px;
-  color: #805229;
+  margin: 4px 0 0;
 }
 .study-transport {
   display: flex;
@@ -252,23 +244,6 @@
     margin-top: 12px;
     padding: 10px 12px;
   }
-  #project-stage {
-    flex-wrap: wrap;
-    gap: 4px;
-  }
-  #project-stage > span,
-  #project-stage > button {
-    font-size: 12px;
-    padding: 6px 4px;
-    flex: 1;
-    text-align: center;
-    white-space: nowrap;
-  }
-  .study-jump {
-    flex-basis: 100%;
-    justify-content: end;
-    margin-top: 4px;
-  }
   #project-target {
     padding: 10px 12px;
     margin: 8px 0;
@@ -293,12 +268,5 @@
   }
   .study-active .project-audio {
     margin-bottom: 12px;
-  }
-}
-@media (max-width: 360px) {
-  #project-stage > span,
-  #project-stage > button {
-    font-size: 11px;
-    letter-spacing: -0.04em;
   }
 }

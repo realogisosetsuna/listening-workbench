@@ -1,6 +1,7 @@
 """Offline only. Execute exactly the reviewed bytes on a private copy of validated inputs."""
 
 import argparse
+from collections import Counter
 import hashlib
 import json
 import os
@@ -10,7 +11,7 @@ import stat
 import subprocess
 import tempfile
 
-SCORER = "7a6acbb3ae371afc2323aab3df1bc507848564d46336dcb8c51aeecadfe9fb86"
+SCORER = "d7ef61c87a7ac6753d31d9387a90807fd914e8db8fe38903cfce68bbad40131f"
 
 
 def require(condition):
@@ -23,6 +24,30 @@ def verified(path, digest):
     data = path.read_bytes()
     require(hashlib.sha256(data).hexdigest() == digest)
     return data
+
+
+def validate_report(report, regions, submissions):
+    """Fail closed if scoring omitted a submission, source, pair or triplet."""
+    require(report["schema_version"] == "2.0" and report["evaluation_format"] == "unified_single_clip_5dim")
+    logs = report["qc_audit_log"]
+    require(len(logs) == report["total_submissions_found"] == len(submissions))
+    require({log["submission_id"]: log["dialect"] for log in logs} == submissions)
+    passed = Counter(log["dialect"] for log in logs if log["passed_qc"])
+    require(report["valid_submissions_after_qc"] == passed.total())
+    require(report["rejected_submissions_after_qc"] == len(logs) - passed.total())
+    require(report["dialects"].keys() == regions)
+    for region, tables in report["dialects"].items():
+        n = passed[region]
+        require(tables["valid_raters_count"] == n)
+        for source, count in (("GT", 18), ("ICL", 38), ("XVEC", 38)):
+            for table in ("table1_overall_5dim", "table4_defect_tag_attribution"):
+                require(tables[table][source]["n_ratings"] == n * count)
+        pairs = tables["table2_paired_icl_vs_xvec_38pairs"]
+        require(pairs["overall"]["n_matched_pairs"] == n * 38)
+        for first, second in (("mandarin_text", "dialect_text"), ("native_ref", "mandarin_ref")):
+            require(pairs[first]["n_matched_pairs"] + pairs[second]["n_matched_pairs"] == n * 38)
+        triples = tables["table3_same_speaker_same_sentence_triplets_8groups"]
+        require(triples["n_matched_triplets"] == n * 8)
 
 
 def score(pkg, source, report):
@@ -42,11 +67,14 @@ def score(pkg, source, report):
             require(region in ("shanghai", "tianjin", "chuanyu"))
             name = keys / (region + "_answer_key.json")
             (root / name).write_bytes(verified(pkg / name, spec["answers_sha256"]))
+        submissions = {}
         for name, digest in files.items():
             require(re.fullmatch(r"sub_[a-z]+_[0-9a-f]{24}\.json", name))
             data = verified(source / name, digest)
             doc = json.loads(data)
             require(doc["dialect"] in audit["dialects"] and doc["submission_id"] + ".json" == name)
+            require(isinstance(doc["responses"], list) and len(doc["responses"]) == 100)
+            submissions[doc["submission_id"]] = doc["dialect"]
             (root / "responses" / name).write_bytes(data)
         # No shared imports, user site, deployment environment or shell. Never reopen the supplied script.
         subprocess.run(
@@ -95,7 +123,7 @@ def score(pkg, source, report):
             require(stat.S_ISREG(os.fstat(src.fileno()).st_mode))
             result = src.read((64 << 20) + 1)
             require(len(result) <= 64 << 20)
-        require(json.loads(result)["total_submissions_found"] == len(files))
+        validate_report(json.loads(result), audit["dialects"].keys(), submissions)
         with os.fdopen(os.open(report, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as dest:
             dest.write(result)
 

@@ -171,6 +171,9 @@ def load_project(code, slug, binding, *, provisional=False):
     study = task.get("renderer") == "dialect"
     check(study == (slug in dialect.PROJECTS), "方言评测项目名与渲染方式不匹配")
     if study:
+        task["description"] = (
+            "戴上耳机，先听参考原声，再对一段方言语音进行五项评价。进度自动保存，可分次完成。"
+        )
         task["steps"] = dialect.steps_for(dialect.SINGLE)
     components = read_components(code / "evaluations" / slug) if task.get("renderer") == "custom" else None
     items, ids = [], set()

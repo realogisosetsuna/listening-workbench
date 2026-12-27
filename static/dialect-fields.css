@@ -4,12 +4,12 @@
 }
 #project-fields .dialect-fields fieldset {
   position: relative;
-  margin-top: 17px;
+  margin-top: 13px;
 }
 #project-fields .dialect-fields legend {
   font-size: 14px;
   line-height: 1.6;
-  margin-bottom: 8px;
+  margin-bottom: 6px;
   max-width: 100%;
 }
 #project-fields .dialect-fields legend small {
@@ -81,7 +81,7 @@
 .df-cols-3 label > span,
 .df-cols-5 label > span {
   text-align: center;
-  padding: 6px 4px;
+  padding: 4px;
 }
 .df-cols-5 label > span {
   display: grid;
@@ -163,6 +163,21 @@
 .df-locked strong {
   color: var(--ink);
 }
+@container (min-width: 500px) {
+  .df-rubric summary {
+    position: absolute;
+    right: 0;
+    bottom: 100%;
+    padding: 1px 0;
+    margin-bottom: 6px;
+  }
+  #project-fields .dialect-fields fieldset:has(.df-rubric) legend {
+    max-width: calc(100% - 78px);
+  }
+  .df-rubric[open] {
+    padding-top: 8px;
+  }
+}
 @container (max-width: 430px) {
   #project-fields .dialect-fields legend small {
     display: block;
@@ -175,14 +190,8 @@
     padding: 6px 2px;
     font-size: 12px;
   }
-  .df-cols-6,
-  [data-field='turing_guess'] .df-options {
+  .df-cols-6 {
     grid-template-columns: minmax(0, 1fr);
-  }
-  [data-field='turing_guess'] label > span {
-    flex-flow: row wrap;
-    align-items: center;
-    gap: 3px 8px;
   }
 }
 @container (max-width: 305px) {
@@ -197,5 +206,24 @@
   .df-options input:checked + span {
     outline: 3px solid Highlight;
     outline-offset: -3px;
+  }
+}
+
+/* Keep the common five answers together on a laptop screen. */
+@container (min-width: 520px) {
+  .df-cols-5 label > span {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 7px;
+  }
+  .df-cols-5 label strong {
+    font-size: 16px;
+  }
+  .df-cols-4 {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .df-cols-4 label > span {
+    padding: 6px 8px;
   }
 }

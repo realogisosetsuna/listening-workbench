@@ -144,9 +144,10 @@ window.createProjects = function ({
 
   // Anonymous IDs are stable, but their order is specific to this participant.
   // Never sort candidate IDs or send the displayed letters as answers.
-  function labels(tracks) {
+  function labels(tracks, dialect) {
     const seen = { candidate: 0, target: 0, reference: 0 };
     return tracks.map((t) => {
+      if (dialect) return { ...t, label: t.role === 'reference' ? '参考原声' : '待评语音' };
       const n = ++seen[t.role];
       const letter = n <= 26 ? String.fromCharCode(64 + n) : n;
       const base = t.role === 'reference' ? '参考音' : '评测音频';
@@ -262,7 +263,7 @@ window.createProjects = function ({
     const row = (current = {
       project,
       view,
-      tracks: labels(view.tracks),
+      tracks: labels(view.tracks, view.renderer === 'dialect'),
       heard: new Set(view.heard),
       draft: clone(view.draft),
       dirty: false,
@@ -342,13 +343,13 @@ window.createProjects = function ({
       header.append(el('strong', track.label), badge);
       box.append(header, player, retry);
       $('tracks').append(box);
-      if (row.clock) study.transport(row, track, player, box, () => play(row, track.id));
+      if (row.clock) study.transport(row, track, player, box, () => play(row, track.id), update);
       let busy = false,
         objectURL;
       function update() {
         const heard = row.heard.has(track.id);
         box.classList.toggle('heard', heard);
-        badge.textContent = heard ? '已听完' : '可播放';
+        badge.textContent = heard ? '已听完' : track.blocked ? '听完原声后解锁' : '可播放';
       }
       function unavailable() {
         if (!live(row)) return;
@@ -459,9 +460,6 @@ window.createProjects = function ({
   function snapshot(row, confirm = false) {
     return {
       ...row.clock?.snapshot(),
-      ...(row.clock && row.tracks.length === 3
-        ? { candidate_ids: row.tracks.slice(1).map((t) => t.id) }
-        : {}),
       version: row.view.version,
       revision: row.view.revision,
       heard: [...row.heard],
@@ -990,18 +988,16 @@ window.createProjects = function ({
       row.tracks.length > 1
         ? '可随时重听。播放一段时其他音轨会自动暂停。'
         : '可重复播放。按空格键播放或暂停。';
-    if (row.clock)
-      $('help').textContent =
-        '请先听参考原声，再听' +
-        (row.tracks.length === 2 ? '待评语音' : '语音 A 和 B') +
-        '。可重听，空格键播放或暂停。';
+    if (row.clock) $('help').textContent = '可重复收听。空格键可播放或暂停。';
     $('prompt').textContent = !writable()
       ? '试听导航'
       : view.done
         ? '已提交的回答'
         : view.step_count > 1
           ? '步骤 ' + (view.step_index + 1) + ' / ' + view.step_count
-          : '记录听感';
+          : row.clock
+            ? '听感评分'
+            : '记录听感';
     $('save').hidden = !writing;
     $('next').textContent = !writing
       ? last
@@ -1015,7 +1011,7 @@ window.createProjects = function ({
     const locked = $('locked');
     locked.replaceChildren();
     if (row.clock && writable() && view.done) {
-      window.renderDialectFields({ box: locked, view, draft: view.locked, readOnly: true });
+      window.renderDialectFields({ box: locked, draft: view.locked, readOnly: true });
       if (project.reviewed === view.count) study.completed();
     } else if (writable() && Object.keys(view.locked).length) {
       const box = el('details', null, 'methodology');
@@ -1034,7 +1030,6 @@ window.createProjects = function ({
       if (row.clock) {
         window.renderDialectFields({
           box: $('fields'),
-          view,
           draft: row.draft,
           readOnly: false,
           onChange(values) {

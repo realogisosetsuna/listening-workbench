@@ -123,32 +123,35 @@ def dialect_checks(page, base):
     submit.click()
     expect(page.locator("#project-current")).to_have_text("第 2 / 3 题")
     page.reload()
-    expect(page.locator("[data-field=turing_guess]")).to_be_visible()
-    expect(page.locator("[data-field=error_comparison]")).to_have_count(0)
-    play(0, 3)
-    play(1, 3)
-    expect(submit).to_be_disabled()
-    play(2, 3)
-    answer("turing_guess", "A_is_human").check()
-    answer("cmos_preference", -2).check()
-    answer("timbre_preference", "tie").check()
-    submit.click()
-    expect(page.locator("[data-field=error_comparison]")).to_be_visible()
-    expect(page.locator("[data-field=turing_guess]")).to_have_count(0)
-    page.set_viewport_size({"width": 320, "height": 780})
-    fits()
-    for i in range(3):
-        play(i, 3)
-    answer("cmos_preference", 2).check()
-    answer("timbre_preference", "B_closer").check()
-    answer("error_comparison", "A_has_error").check()
-    submit.click()
+    expect(page.locator("#project-current")).to_have_text("第 2 / 3 题")
+    for number, width in [(2, 1024), (3, 320)]:
+        page.set_viewport_size({"width": width, "height": 780})
+        expect(page.locator("#project-current")).to_have_text(f"第 {number} / 3 题")
+        expect(page.locator("#project-jump")).to_be_hidden()
+        expect(page.locator("#project-tracks audio")).to_have_count(2)
+        expect(page.locator("#project-tracks > :nth-child(2)")).to_have_id("project-target")
+        expect(page.locator("#project-fields fieldset:visible")).to_have_count(5)
+        expect(page.locator("[data-field=turing_guess],[data-field=error_comparison]")).to_have_count(0)
+        expect(submit).to_be_disabled()
+        play(0, 2)
+        expect(submit).to_be_disabled()
+        play(1, 2)
+        answer("dialect_authenticity", 5).check()
+        answer("naturalness", 4).check()
+        answer("speaker_similarity", 5).check()
+        answer("word_accuracy", "A_exact" if number == 2 else "D_major_error").check()
+        if number == 3:
+            answer("defect_tags", "word_misread_or_skip").check()
+        answer("real_vs_ai_guess", "human" if number == 2 else "ai").check()
+        fits()
+        submit.click()
     expect(page.locator("#project-intro")).to_contain_text("已完成全部")
     expect(page.locator("#project-save")).to_be_hidden()
     items = [page.request.get(base + f"/api/projects/dialect-shanghai/items/{n}").json() for n in (1, 2, 3)]
     assert all(0 < i["listen_ms"] <= i["elapsed_ms"] and i["done"] for i in items)
     assert not items[0]["locked"].get("defect_tags")
-    assert [i["locked"]["cmos_preference"] for i in items[1:]] == [-2, 2]
+    assert [i["locked"]["real_vs_ai_guess"] for i in items] == ["unsure", "human", "ai"]
+    assert items[2]["locked"]["defect_tags"] == ["word_misread_or_skip"]
 
 
 def checks(browser, base, codes):
@@ -345,13 +348,14 @@ def checks(browser, base, codes):
     )
     assert denied.status == 403 and denied.json()["error"] == "read_only"
     open_project("dialect-chuanyu")
-    page.locator("#project-stage > button").last.click()
+    page.locator("#project-jump input").fill("3")
+    page.locator("#project-jump button").click()
     expect(page.locator("#project-current")).to_have_text("第 3 / 3 题")
     expect(page.locator("#project-save")).to_be_hidden()
     expect(page.locator("#project-fields input")).to_have_count(0)
     assert not errors, errors
     print(
-        "Browser passed · three dialect templates, six other projects, audio, drafts, locked steps, iframe and listener mode"
+        "Browser passed · unified dialect study, six other projects, audio, drafts, locked steps, iframe and listener mode"
     )
 
 

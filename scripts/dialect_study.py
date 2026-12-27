@@ -57,35 +57,39 @@ def import_questions(pkg, region, target=None):
     # or execute the grading script, decode the key, or copy either into the release.
     blind = read_beneath(pkg, f"manifests/volunteer_blind/{region}_blind_questions.json", 8 << 20)
     doc = json.loads(blind)
-    check(doc["schema_version"] == "1.0" and doc["dialect"] == region, "题单版本或方言不匹配")
-    first, second = doc["module1_questions"], doc["module2_questions"]
-    check(len(first) == 70 and len(second) == 30, "题量不符")
+    check(
+        doc["schema_version"] == "2.0"
+        and doc["evaluation_format"] == "unified_single_clip_5dim"
+        and doc["dialect"] == region
+        and "module1_questions" not in doc
+        and "module2_questions" not in doc,
+        "题单版本、评测形式或方言不匹配",
+    )
+    questions = doc["questions"]
+    check(
+        isinstance(questions, list) and len(questions) == doc["total_questions"] == 100,
+        "题量不符",
+    )
     durations, hashes = {}, {}
     rows = []
-    for n, q in enumerate(first + second, 1):
+    for n, q in enumerate(questions, 1):
         qid, template, layout = expected(region, n)
         check(
             q["dialect"] == region
             and type(q["question_index"]) is int
             and q["question_index"] == n
             and q["question_id"] == qid
+            and q["module"] == "module1_single_blind"
             and q["question_template"] == template
+            and not {"audio_A", "audio_B", "pair_index"}.intersection(q)
             and text(q["target_text"], 4000),
             f"{region} 第 {n} 题的题号、题型或文本错误",
         )
         prefix = f"audio/{region}/"
         ref = q["ref_audio"]
         check(re.fullmatch(prefix + rf"refs/ref_{CODES[region]}_[0-9]{{3}}\.wav", ref), "参考音路径错误")
-        clips = [(ref, q["ref_duration_s"])]
-        if n <= 70:
-            check(q["eval_audio"] == prefix + f"module1_single/{qid}.wav", "待评音频不匹配")
-            clips.append((q["eval_audio"], q["eval_duration_s"]))
-        else:
-            check(type(q["pair_index"]) is int and q["pair_index"] == n - 70, "对比题序号不匹配")
-            for side in ("A", "B"):
-                source = q["audio_" + side]
-                check(source == prefix + f"module2_paired/{qid}_{side}.wav", "A/B 音频位置不匹配")
-                clips.append((source, q[f"audio_{side}_duration_s"]))
+        check(q["eval_audio"] == prefix + f"module1_single/{qid}.wav", "待评音频不匹配")
+        clips = [(ref, q["ref_duration_s"]), (q["eval_audio"], q["eval_duration_s"])]
         tracks = []
         for (path, duration), (key, role) in zip(clips, layout, strict=True):
             name = Path(path).name
@@ -98,7 +102,10 @@ def import_questions(pkg, region, target=None):
                 hashes[name] = sha(raw)
                 if target is not None:
                     write(target / name, raw)
-            check(abs(durations[name] - duration) <= 0.01, "音频时长与题单不符")
+            check(
+                type(duration) in (int, float) and abs(durations[name] - duration) <= 0.01,
+                "音频时长与题单不符",
+            )
             tracks.append(dict(id=key, role=role, path=name))
         rows.append(dict(id=qid, question_template=template, target_text=q["target_text"], tracks=tracks))
     manifest = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows).encode()
@@ -148,7 +155,10 @@ def submission(region, version, reviewer, rows, items, durations, hashes):
         check([(t["source"], t["role"]) for t in tracks] == layout, "播放顺序与盲测题单不符")
         check(len({t["id"] for t in tracks}) == len(tracks), "音轨身份重复")
         paths = [t["path"] for t in items[n - 1]["tracks"]]
-        check([t["sha256"] for t in tracks] == [hashes[path] for path in paths], "音频内容或 A/B 顺序不匹配")
+        check(
+            [t["sha256"] for t in tracks] == [hashes[path] for path in paths],
+            "音频内容或参考音与待评音顺序不匹配",
+        )
         state = row["state"]
         timings = {k: state[k] for k in ("elapsed_ms", "listen_ms")}
         result = dialect.save(
@@ -160,15 +170,11 @@ def submission(region, version, reviewer, rows, items, durations, hashes):
                 heard=state["heard"],
                 confirm=True,
                 **timings,
-                **({"candidate_ids": [t["id"] for t in tracks[1:]]} if n > 70 else {}),
             ),
         )
-        if n > 70:
-            check(state.get("by_track") == result["by_track"], "匿名音轨与作答方向不符")
         total += result["elapsed_ms"]
         values = result["locked"]
-        if template == dialect.SINGLE:
-            values.setdefault("defect_tags", [])
+        values.setdefault("defect_tags", [])
         responses.append(dict(question_id=qid, listen_ms=result["listen_ms"], **values))
     token = hashlib.sha256(json.dumps([region, version, reviewer]).encode()).hexdigest()[:24]
     latest = max(datetime.fromisoformat(r["updated_at"]) for r in rows)
@@ -180,8 +186,7 @@ def submission(region, version, reviewer, rows, items, durations, hashes):
         headphones_confirmed=True,
         total_elapsed_sec=total / 1000,
         submitted_at=latest.isoformat(),
-        module1_responses=responses[:70],
-        module2_responses=responses[70:],
+        responses=responses,
     )
 
 

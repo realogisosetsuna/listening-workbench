@@ -1,7 +1,6 @@
 'use strict';
 
-// Only the blind question template determines the questions shown. The host
-// owns the playback gate, the answer revision and the final confirmation.
+// One five-dimension form for the full study. The host manages playback and submission.
 (() => {
   const fields = {
     dialect_authenticity: {
@@ -68,55 +67,6 @@
         ['word_misread_or_skip', '错读、漏字或重复'],
       ],
     },
-    turing_guess: {
-      title: '哪一条是真人实录？',
-      options: [
-        ['A_is_human', 'A 是真人', 'B 是 AI 合成'],
-        ['B_is_human', 'B 是真人', 'A 是 AI 合成'],
-        ['indistinguishable', '分不出来', '两条都像真人或难以分辨'],
-      ],
-    },
-    cmos_preference: {
-      title: '自然地道综合偏好',
-      hint: '只考虑方言地道度和自然流畅度，你更喜欢哪一条？',
-      options: [
-        [-2, '明显偏 A'],
-        [-1, '略偏 A'],
-        [0, '差不多'],
-        [1, '略偏 B'],
-        [2, '明显偏 B'],
-      ],
-    },
-    timbre_preference: {
-      title: '哪一条的音色更像参考原声？',
-      options: [
-        ['A_closer', 'A 更像'],
-        ['tie', '差不多'],
-        ['B_closer', 'B 更像'],
-      ],
-    },
-    error_comparison: {
-      title: '字词准确度对比',
-      note: '合理的方言口语转化不算错字。',
-      options: [
-        ['neither_error', '两条都准确'],
-        ['A_has_error', 'A 有错漏，B 准确'],
-        ['B_has_error', 'B 有错漏，A 准确'],
-        ['both_have_error', '两条都有错漏'],
-      ],
-    },
-  };
-  const templates = {
-    m1_full_5dim: [
-      'dialect_authenticity',
-      'naturalness',
-      'speaker_similarity',
-      'word_accuracy',
-      'real_vs_ai_guess',
-      'defect_tags',
-    ],
-    m2_turing_and_preference: ['turing_guess', 'cmos_preference', 'timbre_preference'],
-    m2_mode_head_to_head: ['cmos_preference', 'timbre_preference', 'error_comparison'],
   };
 
   function showTags(answers) {
@@ -133,10 +83,6 @@
     return node;
   }
 
-  function scoreLabel(value) {
-    return value > 0 ? '+' + value : String(value);
-  }
-
   function rubric(options) {
     const panel = el('details', undefined, 'df-rubric');
     panel.append(el('summary', '评分标准'));
@@ -148,9 +94,9 @@
     return panel;
   }
 
-  window.renderDialectFields = function ({ box, view, draft, onChange, readOnly }) {
+  window.renderDialectFields = function ({ box, draft, onChange, readOnly }) {
     const answers = { ...draft };
-    const keys = templates[view.question_template];
+    const keys = Object.keys(fields);
     const container = el('div', undefined, 'dialect-fields');
     box.replaceChildren(container);
     let tags;
@@ -168,15 +114,13 @@
       const { title, hint, note, options } = fields[key];
       const multi = key === 'defect_tags';
       const scale = typeof options[0][0] === 'number';
-      const cmos = key === 'cmos_preference';
       const checked = (v) => (multi ? answers[key]?.includes(v) : answers[key] === v);
-      const number = (v) => (cmos ? scoreLabel(v) : String(v));
 
       if (readOnly) {
         if (multi && !showTags(answers)) return;
         const labels = options
           .filter(([v]) => checked(v))
-          .map(([v, label]) => (scale ? number(v) + ' · ' + label : label));
+          .map(([v, label]) => (scale ? v + ' · ' + label : label));
         const row = el('div', undefined, 'df-locked');
         row.append(el('span', title), el('strong', labels.join('、') || '未选择'));
         container.append(row);
@@ -194,7 +138,7 @@
       if (note) group.append(el('p', note, 'df-note'));
       const grid = el('div', undefined, 'df-options df-cols-' + options.length);
       group.append(grid);
-      if (scale && !cmos) group.append(rubric(options));
+      if (scale) group.append(rubric(options));
 
       for (const [value, label, detail] of options) {
         const tile = el('label');
@@ -204,7 +148,7 @@
         input.value = String(value);
         input.checked = !!checked(value);
         const body = el('span');
-        if (scale) body.append(el('strong', number(value)));
+        if (scale) body.append(el('strong', String(value)));
         body.append(el('span', label));
         if (!scale && detail) body.append(el('small', detail));
         tile.append(input, body);
