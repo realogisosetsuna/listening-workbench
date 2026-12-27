@@ -40,12 +40,11 @@ def load_submission(code, slug, binding):
     """Trusted intake entry for a complete copy. Never execute custom code.
 
     Existing manually bound projects keep their own private evaluation rules
-    and use the original load_project. Only staged self-service copies use
-    this stricter entry, before their fingerprint can be accepted.
+    and use the original load_project. This offline validator cannot install bindings.
     """
     from .projects import load_project
 
-    project = load_project(code, slug, binding, provisional=True)
+    project = load_project(code, slug, binding)
     check(project["renderer"] in ("standard", "custom"), "专用任务需要独立核验")
     steps = project["task"]["steps"]
     for item in project["items"]:

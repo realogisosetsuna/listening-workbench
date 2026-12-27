@@ -40,10 +40,13 @@ if __name__ == "__main__":
         raise SystemExit("请在候选仓库根目录运行另一独立目录中的可信登记工具。")
     sys.path.insert(0, str(TOOLS))
 
-from core.contract import identifier, validate_task
+from core.contract import ROLES, identifier, validate_task
+from core.dialect import PROJECTS as DIALECT_PROJECTS
 from core.private_steps import check_prompts
 from core.projects import SLUG, pcm, read_beneath
-from ops.intake import IntakeError, parts, reader, unique
+from ops.intake import LIMIT, IntakeError, check_layout, parts, reader, unique
+
+MAX_BYTES = 1 << 30
 
 
 class RequestError(ValueError):
@@ -96,7 +99,18 @@ def checked_head(project):
         require(int(git("cat-file", "-s", oid)) <= 512 << 10, changed)
         blobs[key] = git("cat-file", "blob", oid)
         require(blobs[key] == read_beneath(ROOT, key, 512 << 10), changed)
-    return head, json.loads(blobs[task].decode(), object_pairs_hook=unique)
+    definition = json.loads(blobs[task].decode(), object_pairs_hook=unique)
+    validate_task(definition)
+    require(definition.get("renderer", "standard") in ("standard", "custom"), "只支持通用或自定义页面。")
+    if definition.get("renderer") == "custom":
+        # Match read_components using the already-checked bytes, never a
+        # second path lookup in a potentially changing checkout.
+        for name, closing in (("page.html", None), ("style.css", "</style"), ("page.js", "</script")):
+            raw = blobs.get(f"{path}/{name}")
+            require(raw is not None and len(raw) <= 256 << 10, "自定义页面组件缺失或过大。")
+            content = raw.decode()
+            require(not closing or closing not in content.lower(), "自定义页面包含不允许的闭合标签。")
+    return head, definition
 
 
 def searchable(path, uid, groups):
@@ -158,7 +172,7 @@ def beneath(parent, relative, service, *, directory=False):
         os.close(fd)
 
 
-def read_private(parent, relative, service, stamps, limit=64 << 20):
+def read_private(parent, relative, service, stamps, limit=LIMIT):
     with beneath(parent, relative, service) as (fd, stamp):
         size = stamp[-1]
         require(0 < size <= limit, "文件为空或过大。")
@@ -211,14 +225,20 @@ def publish(inbox, request, service, pinned):
 
 
 def submit(project, pr, inbox, data, version, replace_version=None, service_user=None):
-    require(SLUG.fullmatch(project) and 0 < pr and identifier(version), "请核对项目名、PR 编号和版本。")
+    require(
+        isinstance(project, str)
+        and SLUG.fullmatch(project)
+        and project not in DIALECT_PROJECTS
+        and type(pr) is int
+        and pr > 0
+        and identifier(version),
+        "请核对项目名、PR 编号和版本。",
+    )
     if replace_version is not None:
         require(
             identifier(replace_version) and replace_version != version, "请核对旧版本号，新旧版本不能相同。"
         )
     head, task = checked_head(project)
-    validate_task(task)
-    require(task.get("renderer", "standard") in ("standard", "custom"), "只支持通用或自定义页面。")
     require(
         all(p.is_absolute() and p.resolve(strict=True) == p for p in (inbox, data))
         and data != inbox
@@ -251,31 +271,66 @@ def submit(project, pr, inbox, data, version, replace_version=None, service_user
         os.close(pinned)
 
 
+def checked_tracks(item, task, questions):
+    # Match read_item's schema without reopening audio through unpinned paths.
+    require(
+        isinstance(item, dict)
+        and item.keys() <= {"id", "tracks", "steps"}
+        and identifier(item.get("id"))
+        and item["id"] not in questions,
+        "题目编号无效、重复或包含未知字段。",
+    )
+    questions.add(item["id"])
+    tracks = item.get("tracks")
+    require(isinstance(tracks, list) and 1 <= len(tracks) <= 64, "每题请提供 1 至 64 条音轨。")
+    ids = set()
+    for track in tracks:
+        require(
+            isinstance(track, dict)
+            and track.keys() == {"id", "role", "path"}
+            and identifier(track["id"])
+            and track["id"] not in ids
+            and isinstance(track["role"], str)
+            and track["role"] in ROLES
+            and isinstance(track["path"], str),
+            "音轨编号、角色、路径或属性无效，同题音轨编号须唯一。",
+        )
+        ids.add(track["id"])
+    check_prompts(task["steps"], item.get("steps", task["steps"]), tracks)
+    return tracks
+
+
 def _submit(project, pr, inbox, data, version, replace_version, service, head, pinned, task):
     folder = data.relative_to(inbox).as_posix()
     stamps, hashes = {}, {}
-    total = count = 0
+    folders, questions = set(), set()
+    total = count = playback = 0
     with beneath(pinned, folder, service, directory=True) as (root, identity):
-        manifest = read_private(root, "manifest.jsonl", service, stamps)
+        manifest = read_private(root, "manifest.jsonl", service, stamps, min(LIMIT, MAX_BYTES))
+        available = MAX_BYTES - len(manifest)
         digest = hashlib.sha256(manifest)
         for row in io.BytesIO(manifest):
             if not row.strip():
                 continue
             count += 1
             require(len(row) <= 1 << 20, "题单每行最多 1 MiB。")
-            item = json.loads(row.decode(), object_pairs_hook=unique)
-            tracks = item["tracks"]
-            require(1 <= len(tracks) <= 64, "每题请提供 1 至 64 条音轨。")
-            check_prompts(task["steps"], item.get("steps", task["steps"]), tracks)
+            tracks = checked_tracks(json.loads(row.decode(), object_pairs_hook=unique), task, questions)
+            total += len(tracks)
+            require(count <= 10000 and total <= 20000, "申请上限为 10000 题及 20000 次音轨引用。")
             for track in tracks:
-                total += 1
-                require(count <= 10000 and total <= 20000, "申请上限为 10000 题及 20000 次音轨引用。")
                 path = track["path"]
                 if path not in hashes:
-                    raw = read_private(root, path, service, stamps)
+                    names = parts(path)
+                    folders.update(tuple(names[:n]) for n in range(1, len(names)))
+                    require(len(folders) <= 2048, "音频子目录总数超过 2048。")
+                    raw = read_private(root, path, service, stamps, min(LIMIT, available))
+                    check_layout(raw)
                     pcm(raw)
+                    available -= len(raw)
                     hashes[path] = hashlib.sha256(raw).hexdigest().encode("ascii")
                 digest.update(hashes[path])
+                playback += stamps[path][-1]
+                require(playback <= 4 * MAX_BYTES, "音轨按引用次数累计的字节数超过授权额度的四倍。")
     require(count and (head, task) == checked_head(project), "题单为空或项目已变化，请重新核对。")
     # Check names once more after reading. The receiver must independently freeze,
     # rehash and validate every file before it can consider the request.

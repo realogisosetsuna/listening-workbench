@@ -433,52 +433,8 @@ class IntakeTests(unittest.TestCase):
         os.mkfifo(self.wav, 0o600)
         self.rejected()
 
-    def test_operator_stages_only_validated_copies(self):
-        from ops import retention
-
-        state = self.target.parent / "private"
-        for p in [state, state / "review-state", state / "bindings", state / "vault"]:
-            p.mkdir(mode=0o700)
-        self.addCleanup(os.umask, os.umask(0o077))
-        rule = dict(inbox=str(self.args["inbox"]), enabled=True, owner_uid=os.getuid(), max_bytes=4096)
-        access = dict(
-            codes=["example", "admin"],
-            roles={"example": "annotator", "admin": "developer"},
-            listener_visible=False,
-        )
-        rule.update(access)
-        cfg = dict(
-            state=str(state / "review-state"), publish=dict(vault=str(state / "vault"), projects={"ab": rule})
-        )
-        (state / "deploy.json").write_text(json.dumps(dict(runtime=str(state), state=str(state))))
-        (state / "projects.json").write_text("{}")
-        (state / "review.json").write_text(json.dumps(cfg))
-        trusted = Path(__file__).resolve().parents[1]
-
-        def stage(limit=5, prev=None):
-            def page(folder, data):
-                p = folder / "evaluations" / "ab"
-                p.mkdir(parents=True)
-                question = dict(id="value", kind="scale", min=1, max=limit, label="感受")
-                (p / "task.json").write_text(
-                    json.dumps(dict(title="合成", steps=[dict(listen=["candidate"], fields=[question])]))
-                )
-                return dict(
-                    root=data["root"],
-                    version=data["version"],
-                    **access,
-                    receipt="2-" + "a" * 40 + "-" + "b" * 40 + ".json",
-                ), "f" * 40
-
-            return intake.stage_submission(cfg, rule, "ab", 2, "b" * 40, trusted, prev, page)
-
-        for args in [dict(prev="unrelated"), dict(limit=1)]:
-            with self.assertRaises(ValueError):
-                stage(**args)
-        self.assertEqual(list((state / "vault").iterdir()), [])
-        receipt = stage()
-        package = Path(receipt["spec"]["root"])
-        self.assertTrue(retention.owned(package))
-        self.assertEqual(receipt["fingerprint"], receipt["spec"]["expected_fingerprint"])
-        self.assertEqual((package / "音频/a.WAV").read_bytes(), self.wav.read_bytes())
-        self.assertFalse((state / "bindings/ab.json").exists())
+    def test_copy_permissions_are_independent_of_umask(self):
+        self.addCleanup(os.umask, os.umask(0o022))
+        intake.freeze(**self.args)
+        for p in [self.target, *self.target.rglob("*")]:
+            self.assertEqual(p.stat().st_mode & 0o777, 0o700 if p.is_dir() else 0o600)

@@ -159,6 +159,8 @@ def mark_activated(state, sha, effective):
     tmp.replace(folder / filename)
     with opened(folder) as fd:
         os.fsync(fd)
+    with opened(state) as parent:
+        os.fsync(parent)
 
 
 def inventory(cfg):
@@ -337,8 +339,15 @@ def finish_copy(path, verify_lock):
     # name visible. A crash on either side leaves an identifiable copy.
     os.setxattr(source, MARK, marker(source, destination.name), os.XATTR_CREATE, follow_symlinks=False)
     os.removexattr(path, RESERVED, follow_symlinks=False)
+    with opened(source) as child:
+        os.fsync(child)
     verify_lock()
     exclusive_move(source, destination)
+    # A directory sync error leaves an identifiable, unconfirmed candidate
+    # charged to the quota. Do not hand the name to the publication layer.
+    with opened(path) as parent, opened(path.parent) as vault:
+        os.fsync(vault)
+        os.fsync(parent)
     try:
         verify_lock()
         require(os.path.samestat(before, destination.lstat()) and size(path.parent, destination) <= budget)

@@ -69,6 +69,23 @@ class RetentionTests(unittest.TestCase):
         self.assertFalse(path.exists())
         return pack
 
+    def test_failed_directory_sync_never_hands_out_the_pack(self):
+        sync = os.fsync
+        seen = []
+
+        def fail(fd):
+            seen.append(os.fstat(fd).st_ino)
+            if len(seen) == 3:
+                raise OSError("sync")
+            sync(fd)
+
+        with patch.object(r.os, "fsync", fail), self.assertRaises(OSError):
+            self.submit()
+        (pack,) = self.vault.iterdir()
+        self.assertEqual(seen[:2], [pack.stat().st_ino, self.vault.stat().st_ino])
+        self.assertTrue(r.owned(pack))
+        self.assertEqual(list(r.inventory(self.cfg)), [pack])
+
     def test_admission_lock_covers_copy_and_promotion(self):
         with patch.object(r, "LIMIT", 15), ThreadPoolExecutor(1) as pool:
             original = r.check_capacity

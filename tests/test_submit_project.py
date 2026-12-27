@@ -84,6 +84,54 @@ class SubmitProjectTests(unittest.TestCase):
         self.assertNotIn(self.inbox.name, captured.getvalue())
         self.assertNotIn(self.data.name, captured.getvalue())
 
+    def test_invalid_questions_do_not_claim_commit(self):
+        track = dict(id="t", role="target", path=self.wav.name)
+        item = dict(id="a", tracks=[track])
+        for rows in (
+            [item, item],
+            [dict(item, id="tie")],
+            [dict(item, extra=True)],
+            [dict(item, tracks=[track, track])],
+            [dict(item, tracks=[dict(track, id="prototype")])],
+            [dict(item, tracks=[dict(track, extra=True)])],
+            [dict(item, tracks=[track, dict(track, id="other", role="unknown")])],
+            [dict(item, tracks=[{"id": "missing", "role": "target"}])],
+            [dict(item, tracks=[dict(track, path=None)])],
+        ):
+            lines(self.manifest, rows)
+            self.invoke()
+            self.assertEqual(list(self.inbox.iterdir()), [self.data])
+        self.make_rows(self.wav.name)
+        self.invoke(ok=True)
+        self.assertTrue(self.target.exists())
+
+    def test_misdeclared_pcm_can_be_fixed_at_same_commit(self):
+        raw = self.wav.read_bytes()
+        forged = bytearray(raw)
+        struct.pack_into("<H", forged, 34, 12)  # wave rounds 12 bits to two bytes
+        self.wav.write_bytes(forged)
+        self.invoke()
+        self.assertEqual(list(self.inbox.iterdir()), [self.data])
+        self.wav.write_bytes(raw)
+        self.invoke(ok=True)
+        self.assertTrue(self.target.exists())
+
+    def test_budget_counts_unique_files_and_all_references(self):
+        self.assertEqual(cli.MAX_BYTES, 1 << 30)
+        size = self.wav.stat().st_size
+        budget = size + self.manifest.stat().st_size
+        with patch.object(cli, "MAX_BYTES", budget - 1):
+            self.invoke()
+        track = dict(id="t", role="target", path=self.wav.name)
+        lines(self.manifest, [dict(id=str(n), tracks=[track]) for n in range(5)])
+        with patch.object(cli, "MAX_BYTES", size + self.manifest.stat().st_size):
+            self.invoke()
+        self.assertFalse(self.target.exists())
+        self.make_rows(self.wav.name)
+        with patch.object(cli, "MAX_BYTES", budget):
+            self.invoke(ok=True)
+        self.assertTrue(self.target.exists())
+
     def test_atomic_claim_replay_and_conflict(self):
         self.invoke(ok=True)
         digest = sha256(self.manifest.read_bytes() + sha256(self.wav.read_bytes()).hexdigest().encode() * 2)
