@@ -69,6 +69,23 @@ class RetentionTests(unittest.TestCase):
         self.assertFalse(path.exists())
         return pack
 
+    def test_uncertain_inner_freeze_is_quarantined(self):
+        from tests.test_intake import IntakeTests
+        from ops import intake
+
+        fixture = IntakeTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        with self.assertRaises(intake.UnconfirmedCopy), r.staging(self.cfg, 4096) as (path, verify):
+            with patch.object(intake, "sync_directory", side_effect=OSError()):
+                intake.freeze(**dict(fixture.args, destination=path / "data"))
+        self.assertEqual(list(r.inventory(self.cfg)), [path])
+        self.assertTrue((path / "data/manifest.jsonl").is_file())
+        with self.assertRaises(ValueError):
+            r.check_capacity(self.cfg, r.LIMIT)
+        with self.assertRaises(OSError):
+            r.finish_copy(path, lambda: None)
+
     def test_failed_directory_sync_never_hands_out_the_pack(self):
         sync = os.fsync
         seen = []
@@ -232,6 +249,9 @@ class RetentionTests(unittest.TestCase):
         file.write_text(json.dumps(snapshot))
         r.mark_activated(self.base, sha, {"hidden": snapshot["hidden"]["root"]})
         r.check_capacity(self.cfg, r.LIMIT)
+        file.write_text(json.dumps({"active": snapshot["active"]}))
+        r.check_capacity(self.cfg, 1)
+        self.assertEqual(list(r.inventory(self.cfg)), [Path(snapshot["hidden"]["root"])])
         (self.base / "activated" / file.name).rename(self.base / "activated" / f"{2:040x}.json")
         with self.assertRaises(ValueError):
             r.check_capacity(self.cfg, r.LIMIT)
@@ -254,6 +274,14 @@ class RetentionTests(unittest.TestCase):
                     r.check_capacity(self.cfg, 1)
                 file.write_text("{}")
         self.assertTrue((self.base / relative).is_file())
+
+    def test_another_mount_name_is_not_an_isolation_boundary(self):
+        aliases = b"1 0 8:1 / / rw\n2 1 8:1 /secure /alias rw\n3 1 8:1 /secure/pack /child rw\n"
+        with patch.object(Path, "read_bytes", return_value=aliases):
+            r.disjoint("/public", "/secure/pack")
+            for name in ("/alias", "/alias/pack", "/child/private"):
+                with self.assertRaises(ValueError):
+                    r.disjoint(name, "/secure/pack")
 
     def test_operator_lock_remains_exclusive_and_refuses_aliases(self):
         lockfile = self.base / "deploy.lock"

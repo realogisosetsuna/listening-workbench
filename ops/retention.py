@@ -15,7 +15,7 @@ import secrets
 import shutil
 import stat
 
-from ops.intake import exclusive_move, unique, stable, TRAVERSE, FLAGS
+from ops.intake import UnconfirmedCopy, exclusive_move, unique, stable, TRAVERSE, FLAGS
 
 DAY = 86400
 LIMIT = 8 << 30
@@ -131,7 +131,10 @@ def _activated(state, filename, snapshot):
     proof = config(receipt)
     require(proof["release"] + ".json" == filename)
     projects = proof["projects"]
-    require(isinstance(projects, dict) and projects.keys() <= snapshot.keys())
+    require(isinstance(projects, dict))
+    # If a study is omitted from a later view it loses quota credit. Its
+    # unreferenced files remain charged and are never deleted here.
+    projects = {k: v for k, v in projects.items() if k in snapshot}
     for slug, key in projects.items():
         require(_package_key(snapshot[slug]) == key)
     return projects
@@ -173,6 +176,37 @@ def mark_activated(state, sha, active_roots):
         os.fsync(parent)
 
 
+def disjoint(path, vault):
+    """Compare filesystem paths as well as visible names across Linux bind mounts.
+
+    The operator controls the mount namespace. Nested mounts inside either
+    data tree are unsupported. Old, absent manual roots can still be compared.
+    """
+    path = Path(path)
+    require(path.is_absolute())
+    path, vault = path.resolve(), Path(vault).resolve()
+    require(not path.is_relative_to(vault) and not vault.is_relative_to(path))
+
+    def decode(field):
+        return Path(os.fsdecode(re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m[1], 8)]), field)))
+
+    mounts = {}
+    for line in Path("/proc/self/mountinfo").read_bytes().splitlines():
+        _, _, device, root, point, _ = line.split(b" ", 5)
+        point = decode(point)
+        for location in (path, vault):
+            require(point == location or not point.is_relative_to(location))
+            if location.is_relative_to(point):
+                row = (len(point.parts), device, decode(root) / location.relative_to(point))
+                if location not in mounts or mounts[location][0] < row[0]:
+                    mounts[location] = row
+                elif mounts[location][0] == row[0]:
+                    require(mounts[location] == row)
+    _, a, source = mounts[path]
+    _, b, private = mounts[vault]
+    require(a != b or (not source.is_relative_to(private) and not private.is_relative_to(source)))
+
+
 def inventory(cfg):
     """Keep charging frozen candidates until the production worker has served them.
 
@@ -195,11 +229,7 @@ def inventory(cfg):
         require(os.path.samestat(os.fstat(fd), manual.parent.lstat()))
     for spec in pending.values():
         path = Path(spec["root"])
-        require(
-            path.is_absolute()
-            and not vault.is_relative_to(path.resolve())
-            and not path.resolve().is_relative_to(vault)
-        )
+        disjoint(path, vault)
     for filename, _, snapshot in records(state.parent / "bindings"):
         activated = _activated(state.parent, filename, snapshot)
         for slug, spec in snapshot.items():
@@ -211,6 +241,8 @@ def inventory(cfg):
                 directory(path)
                 if slug in activated:
                     final.add(path)
+            else:
+                disjoint(path, vault)
     for root in vault.iterdir():
         require(PACK.fullmatch(root.name) or TEMP.fullmatch(root.name))
         directory(root)
@@ -333,13 +365,22 @@ def staging(cfg, max_bytes):
         path = vault / ("wbtemp-" + secrets.token_hex(16))
         path.mkdir(mode=0o700)
         before = path.lstat()
+        quarantine = False
         try:
             claim(path)
             os.setxattr(path, RESERVED, str(max_bytes).encode(), os.XATTR_CREATE, follow_symlinks=False)
             yield path, verify_lock
+        except UnconfirmedCopy:
+            # freeze committed inside this directory but could not confirm
+            # durability. Preserve the evidence under the charged temp name.
+            quarantine = True
+            require(os.path.samestat(before, path.lstat()))
+            os.removexattr(path, RESERVED, follow_symlinks=False)
+            raise
         finally:
             require(os.path.samestat(before, path.lstat()))
-            shutil.rmtree(path)
+            if not quarantine:
+                shutil.rmtree(path)
 
 
 def finish_copy(path, verify_lock):
