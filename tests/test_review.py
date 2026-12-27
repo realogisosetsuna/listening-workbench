@@ -146,6 +146,41 @@ class LocalReviewTests(unittest.TestCase):
         self.assertEqual([e[2]["context"] for e in self.events], ["workbench-review"])
         self.assertEqual(self.events[0][2]["state"], "failure")
 
+    def test_terminal_cancelled_run_and_late_success_can_be_withdrawn(self):
+        review.run_once(self.cfg)
+        record = json.loads(self.state.read_text())
+        record.update(data_attempt=True, withdraw=True)
+        review.save(self.state, record)
+        complete = False
+
+        def concurrent(repo, path, method="GET", payload=None):
+            nonlocal complete
+            result = self.reply(repo, path, method, payload)
+            if "/statuses?" in path and not complete:
+                result[0]["state"] = "pending"
+            if path == "/actions/runs/1":
+                complete = True
+                result["conclusion"] = "cancelled"
+            return result
+
+        self.api.side_effect = concurrent
+        self.events.clear()
+        review.run_once(self.cfg)
+        self.assertEqual(self.events[0][2]["context"], "workbench-review")
+        self.assertEqual(self.events[0][2]["state"], "failure")
+        self.assertFalse(
+            review.run_result(
+                REPO,
+                "https://github.com/owner/workbench/actions/runs/1",
+                "review",
+                "workflow_dispatch",
+                BASE,
+                HEAD,
+                BASE,
+                12,
+            )
+        )
+
     def test_core_requires_two_reviews_and_no_merge(self):
         self.diff.return_value = (None, "new core module", "doc")
         self.cfg["authors"] = {"123": ["*"]}

@@ -236,7 +236,7 @@ def review(cfg, pr, path, *, resume=None):
         save(path, record)
 
 
-def run_result(repo, url, name, event, base, head, sha, number):
+def run_result(repo, url, name, event, base, head, sha, number, *, withdrawing=False):
     match = re.fullmatch(
         r"https://github\.com/" + re.escape(repo) + r"/actions/runs/([0-9]+)(?:/job/[0-9]+)?", url or ""
     )
@@ -260,7 +260,11 @@ def run_result(repo, url, name, event, base, head, sha, number):
         return False
     if identity[1] != str(number):
         return None
-    return identity[2] == base and run["status"] == "completed" and run["conclusion"] == "success"
+    return (
+        identity[2] == base
+        and run["status"] == "completed"
+        and (withdrawing or run["conclusion"] == "success")
+    )
 
 
 def verified(repo, pr, *, reviews=2, retry_data=False, intake_only=False, proof=None):
@@ -400,7 +404,20 @@ def expired(path, record, revoked=False):
                 record["head"],
                 record["base"],
                 record["pr"],
+                withdrawing=True,
             )
+        if review_done:
+            # Completion need not imply success for a revocation. Re-read
+            # after completion in case a final status raced the run query.
+            rows = api(repo, f"/commits/{record['head']}/statuses?per_page=100")
+            last = next((s for s in rows if s["context"] == gate.STATUS), None)
+            if (
+                not last
+                or last.get("target_url") != signal["target_url"]
+                or last["creator"] != signal["creator"]
+            ):
+                return True
+            signal = last
         if review_done and signal["state"] == "success":
             # Revoke the required review first. A failed API call leaves the
             # record retryable until both statuses have been withdrawn.
@@ -422,8 +439,9 @@ def expired(path, record, revoked=False):
             # A status can arrive before its workflow finishes. Keep the
             # withdrawal active until the run has a verifiable outcome.
             return True
-    record["stage"] = "expired"
-    save(path, record)
+    if record["stage"] != "expired":
+        record["stage"] = "expired"
+        save(path, record)
     return True
 
 
@@ -574,7 +592,7 @@ def run_once(cfg):
             if record["stage"] not in ("expired", "merged"):
                 expired(path, record, revoked=True)
             continue
-        if record and record.get("data_attempt") and record["stage"] not in ("expired", "merged"):
+        if record and record.get("data_attempt") and record["stage"] != "merged":
             project = record["project"]
             revoked = record.get("withdraw") or (
                 uid != record["uid"]
