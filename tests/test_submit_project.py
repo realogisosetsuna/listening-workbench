@@ -256,9 +256,10 @@ class SubmitProjectTests(unittest.TestCase):
         local.parent.mkdir()
         shutil.copyfile(script, local)
 
-        def execute(*args):
+        def execute(*args, pipe=None):
             return subprocess.run(
                 [sys.executable, *args],
+                input=pipe,
                 cwd=self.code,
                 env=dict(os.environ, PYTHONPATH=str(self.code)),
                 capture_output=True,
@@ -268,6 +269,8 @@ class SubmitProjectTests(unittest.TestCase):
         self.assertNotEqual(execute("-B", script, "--help"), 0)
         self.assertNotEqual(execute("-IB", local, "--help"), 0)
         self.assertEqual(execute("-IB", script, "--help"), 0)
+        self.assertNotIn("--inbox", Path(cli.__file__).read_text())
+        self.assertNotIn("--data", Path(cli.__file__).read_text())
         service = os.getuid() + 10000
         self.shared(service)
         self.inbox.parent.chmod(0o711)
@@ -292,10 +295,8 @@ runpy.run_path(sys.argv[0],run_name="__main__")
                 "operator",
                 "--version",
                 "v1",
-                "--inbox",
-                self.inbox,
-                "--data",
-                self.data,
+                "--paths-stdin",
+                pipe=f"{self.inbox}\n{self.data}\n".encode(),
             ),
             0,
         )

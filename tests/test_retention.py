@@ -210,6 +210,20 @@ class RetentionTests(unittest.TestCase):
         r.check_capacity(self.cfg, r.LIMIT - 10)
         with self.assertRaises(ValueError):
             r.check_capacity(self.cfg, r.LIMIT)
+        snapshot["active"]["codes"] = ["restricted"]
+        file.write_text(json.dumps(snapshot))
+        r.mark_activated(self.base, sha, {"active": snapshot["active"]["root"]})
+        r.check_capacity(self.cfg, r.LIMIT - 10)
+        root = Path(snapshot["active"]["root"])
+        backup = root.rename(self.base / "moved")
+        root.mkdir()
+        with self.assertRaises(ValueError):
+            r.check_capacity(self.cfg, 1)
+        r.claim(root)
+        with self.assertRaises(ValueError):
+            r.check_capacity(self.cfg, 1)
+        root.rmdir()
+        backup.rename(root)
         # Neither replacing a confirmed binding nor reusing a receipt for
         # another SHA should allow a second pack to escape the quota.
         file.write_text(json.dumps({"active": snapshot["hidden"]}))

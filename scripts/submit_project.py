@@ -369,8 +369,7 @@ def main():
     parser.add_argument("--project", required=True)
     parser.add_argument("--service-user", required=True, help="站长通过可信渠道告知的服务账号")
     parser.add_argument("--pr", type=int, required=True)
-    parser.add_argument("--inbox", type=Path, help="已授权交付目录的绝对路径")
-    parser.add_argument("--data", type=Path, help="包含 manifest.jsonl 的子目录的绝对路径")
+    parser.add_argument("--paths-stdin", action="store_true", help="从私有管道按行读取交付目录与数据目录")
     parser.add_argument("--version", required=True)
     parser.add_argument(
         "--replace-version", help="换版时填写当前线上版本号，表示已安排旧答卷导出并同意换版。首次上线省略。"
@@ -378,13 +377,17 @@ def main():
     try:
         args = parser.parse_args()
         require(args.service_user, "请指定服务账号。")
-        if args.inbox is None and args.data is None:
-            require(sys.stdin.isatty(), "请在交互终端运行，或在可信环境同时指定 --inbox 和 --data。")
+        if vars(args).pop("paths_stdin"):
+            require(stat.S_ISFIFO(os.fstat(sys.stdin.fileno()).st_mode), "请用私有管道传入两行路径。")
+            rows = sys.stdin.read(8193)
+            require(len(rows) <= 8192 and len(rows.splitlines()) == 2, "请检查两行路径。")
+            args.inbox, args.data = map(Path, rows.splitlines())
+        else:
+            require(sys.stdin.isatty(), "请在交互终端运行，或用私有管道配合 --paths-stdin。")
             with warnings.catch_warnings():
                 warnings.simplefilter("error", getpass.GetPassWarning)
                 args.inbox = Path(getpass.getpass("请粘贴交付目录的绝对路径，输入将隐藏 > "))
                 args.data = Path(getpass.getpass("请粘贴数据子目录的绝对路径，输入将隐藏 > "))
-        require(args.inbox and args.data, "请同时提供或省略 --inbox 和 --data。")
         submit(**vars(args))
     except RequestError as error:
         parser.exit(1, f"{error}\n")

@@ -115,18 +115,26 @@ def records(path):
         require(stable(directory_before, os.fstat(fd)) and stable(directory_before, Path(path).lstat()))
 
 
-def _binding_digest(snapshot):
-    return hashlib.sha256(json.dumps(snapshot, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+def _package_key(spec):
+    # Audience changes have no bearing on physical storage. The same
+    # approved material keeps its storage identity on a narrower rollback.
+    root = directory(spec["root"])
+    require(PACK.fullmatch(root.name) and owned(root))
+    immutable = {k: v for k, v in spec.items() if k not in ("codes", "roles", "listener_visible")}
+    return hashlib.sha256(marker(root) + json.dumps(immutable, sort_keys=True).encode()).hexdigest()
 
 
 def _activated(state, filename, snapshot):
     receipt = state / "activated" / filename
     if not os.path.lexists(receipt):
-        return set()
+        return {}
     proof = config(receipt)
-    require(proof["release"] + ".json" == filename and proof["binding"] == _binding_digest(snapshot))
-    require(isinstance(proof["projects"], list) and set(proof["projects"]) <= snapshot.keys())
-    return set(proof["projects"])
+    require(proof["release"] + ".json" == filename)
+    projects = proof["projects"]
+    require(isinstance(projects, dict) and projects.keys() <= snapshot.keys())
+    for slug, key in projects.items():
+        require(_package_key(snapshot[slug]) == key)
+    return projects
 
 
 def mark_activated(state, sha, active_roots):
@@ -149,9 +157,9 @@ def mark_activated(state, sha, active_roots):
     folder.mkdir(mode=0o700, exist_ok=True)
     directory(folder)
     previous = _activated(state, filename, snapshot)
-    if projects <= previous:
+    if projects <= previous.keys():
         return
-    proof = dict(release=sha, binding=_binding_digest(snapshot), projects=sorted(previous | projects))
+    proof = dict(release=sha, projects=previous | {slug: _package_key(snapshot[slug]) for slug in projects})
     tmp = folder / (".staging-" + secrets.token_hex(16))
     with tmp.open("x", encoding="utf-8") as stream:
         os.fchmod(stream.fileno(), 0o600)
