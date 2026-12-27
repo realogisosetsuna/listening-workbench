@@ -65,6 +65,20 @@ def single_project(raw):
     return projects.pop().decode("ascii") if len(projects) == 1 else None
 
 
+def rollback_only(raw):
+    """Owner-only manual removal, never a single_project auto-merge."""
+    fields = raw.split(b"\0")
+    if fields[-1] or len(fields) < 3 or len(fields) % 2 != 1:
+        return False
+    projects = set()
+    for header, path in zip(fields[:-1:2], fields[1::2]):
+        match = PAGE.fullmatch(path)
+        if not match or header.split()[:2] != [b":100644", b"000000"] or not header.endswith(b" D"):
+            return False
+        projects.add(match[1])
+    return len(projects) == 1
+
+
 def report(text, base, head):
     need(isinstance(text, str) and 0 < len(text) <= 32000, "Missing or oversized review")
     result = json.loads(text)
@@ -269,7 +283,15 @@ def actions(command):
     # An unclassified patch may include a study plus unrelated files, a
     # deletion or multiple studies. Never drop a data check on that path.
     if not project and (
-        required or git("diff", "--no-renames", "--name-only", "-z", base, head, "--", "evaluations")
+        required
+        or (
+            git("diff", "--no-renames", "--name-only", "-z", base, head, "--", "evaluations")
+            and (
+                external
+                or mode != "local"
+                or not rollback_only(git("diff", "--no-renames", "--raw", "-z", base, head, "--"))
+            )
+        )
     ):
         status(head, "failure", "Submit one evaluation separately for private data review")
         raise ValueError("Data approval requires an isolated evaluation")

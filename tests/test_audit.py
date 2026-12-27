@@ -42,6 +42,24 @@ class ReviewGateTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             gate.single_project(b"")
 
+    def test_deletion_is_manual_single_study_rollback_only(self):
+        deleted = b":100644 000000 aa bb D\0evaluations/demo/page.js\0"
+        self.assertTrue(gate.rollback_only(deleted))
+        self.assertIsNone(gate.single_project(deleted))
+        for extra in (
+            deleted.replace(b"demo", b"other"),
+            deleted.replace(b" D", b" M"),
+            deleted.replace(b"page.js", b"data"),
+        ):
+            self.assertFalse(gate.rollback_only(deleted + extra))
+        self.states = []
+        good = json.dumps(PASS)
+        self.simulate("local", 2, good, good, raw=deleted)
+        self.assertEqual(self.states[-1], (HEAD, "success"))
+        with self.assertRaises(ValueError):
+            self.simulate("local", 2, good, good, raw=deleted, who="contributor")
+        self.assertEqual(self.states[-1], (HEAD, "failure"))
+
     def test_external_pr_cannot_spend_key(self):
         for event_name in ("pull_request_target", "pull_request", "push"):
             with self.subTest(event=event_name), self.assertRaises(ValueError):
@@ -95,7 +113,7 @@ class ReviewGateTests(unittest.TestCase):
                 gate.report(json.dumps(obj), BASE, HEAD)
         self.assertEqual(gate.report(json.dumps(PASS), BASE, HEAD), PASS)
 
-    def simulate(self, mode, rounds, primary, secondary=None, *, hosted=False):
+    def simulate(self, mode, rounds, primary, secondary=None, *, hosted=False, raw=b"", who="owner"):
         inputs = {
             "mode": mode,
             "pr": "12",
@@ -126,8 +144,8 @@ class ReviewGateTests(unittest.TestCase):
             }
             with (
                 patch.dict(os.environ, env),
-                patch.object(gate, "api", return_value=dict(PR, user={"login": "owner"})),
-                patch.object(gate, "git", return_value=b""),
+                patch.object(gate, "api", return_value=dict(PR, user={"login": who})),
+                patch.object(gate, "git", return_value=raw),
                 patch.object(gate, "patch", return_value=("task" if rounds == 1 else None, "test")),
                 patch.object(
                     gate,

@@ -114,6 +114,38 @@ class LocalReviewTests(unittest.TestCase):
         self.assertEqual(self.events[2][2], {"sha": HEAD, "merge_method": "squash"})
         self.assertEqual(json.loads(self.state.read_text())["stage"], "merged")
 
+    def test_withdraw_before_issuing_any_proof(self):
+        review.run_once(self.cfg)
+        record = json.loads(self.state.read_text())
+        record["withdraw"] = True
+        review.save(self.state, record)
+        self.events.clear()
+        review.run_once(self.cfg)
+        review.run_once(self.cfg)
+        self.assertEqual(self.events, [])
+        self.assertEqual(json.loads(self.state.read_text())["stage"], "expired")
+
+    def test_withdrawal_rechecks_a_workflow_finishing_after_the_status(self):
+        review.run_once(self.cfg)
+        record = json.loads(self.state.read_text())
+        record.update(data_attempt=True, withdraw=True)
+        review.save(self.state, record)
+
+        def in_progress(repo, path, method="GET", payload=None):
+            result = self.reply(repo, path, method, payload)
+            if path == "/actions/runs/1":
+                result.update(status="in_progress", conclusion=None)
+            return result
+
+        self.api.side_effect = in_progress
+        self.events.clear()
+        review.run_once(self.cfg)
+        self.assertFalse(self.events)
+        self.api.side_effect = self.reply
+        review.run_once(self.cfg)
+        self.assertEqual([e[2]["context"] for e in self.events], ["workbench-review"])
+        self.assertEqual(self.events[0][2]["state"], "failure")
+
     def test_core_requires_two_reviews_and_no_merge(self):
         self.diff.return_value = (None, "new core module", "doc")
         self.cfg["authors"] = {"123": ["*"]}

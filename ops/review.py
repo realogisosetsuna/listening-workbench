@@ -186,6 +186,8 @@ def review(cfg, pr, path, *, resume=None):
     record = dict(
         repo=repo, pr=number, base=base, head=head, uid=uid, stage="started", reports=[], created=time.time()
     )
+    if resume and resume.get("withdraw"):
+        return
     if resume:
         for key in ("repo", "pr", "base", "head", "uid"):
             gate.need(resume[key] == record[key], "Review identity changed")
@@ -366,8 +368,15 @@ def expired(path, record, revoked=False):
     in-window automatic squash can supply the trusted local release receipt.
     """
     now = time.time()
-    if not revoked and record["created"] <= now < int(record["created"] + gate.DAY):
+    if (
+        not revoked
+        and not record.get("withdraw")
+        and record["created"] <= now < int(record["created"] + gate.DAY)
+    ):
         return False
+    if not record.get("withdraw"):
+        record["withdraw"] = True
+        save(path, record)
     # Never revoke another PR's attestation on a shared head.
     if record.get("data_attempt"):
         repo = record["repo"]
@@ -376,11 +385,13 @@ def expired(path, record, revoked=False):
         # Check both contexts independently. A data failure or another PR's
         # data attestation does not clear a stale required review.
         signal = next((s for s in rows if s["context"] == gate.STATUS), None)
+        review_done = None
         if (
             signal
-            and signal["state"] == "success"
+            and signal["state"] in ("success", "pending")
             and signal["creator"]["login"] == "github-actions[bot]"
-            and run_result(
+        ):
+            review_done = run_result(
                 repo,
                 signal["target_url"],
                 "review",
@@ -390,7 +401,7 @@ def expired(path, record, revoked=False):
                 record["base"],
                 record["pr"],
             )
-        ):
+        if review_done and signal["state"] == "success":
             # Revoke the required review first. A failed API call leaves the
             # record retryable until both statuses have been withdrawn.
             api(
@@ -407,6 +418,10 @@ def expired(path, record, revoked=False):
             and latest["creator"]["login"] == repo.split("/")[0]
         ):
             data_status(repo, path, record, "failure", message)
+        if review_done is False:
+            # A status can arrive before its workflow finishes. Keep the
+            # withdrawal active until the run has a verifiable outcome.
+            return True
     record["stage"] = "expired"
     save(path, record)
     return True
@@ -425,6 +440,7 @@ def try_merge(cfg, pr, path, record):
     proof = None
     if not (
         cfg["auto_merge"] is True
+        and not record.get("withdraw")
         and awaiting_merge(record)
         and record.get("project")
         and record.get("data_mode") == mode
@@ -554,6 +570,10 @@ def run_once(cfg):
         grants = cfg["authors"].get(uid, [])
         # Also sweep manual or paused approvals and removed collaborators.
         # A newly discovered PR must not starve previously issued approvals.
+        if record and record.get("withdraw") and not record.get("data_attempt"):
+            if record["stage"] not in ("expired", "merged"):
+                expired(path, record, revoked=True)
+            continue
         if record and record.get("data_attempt") and record["stage"] not in ("expired", "merged"):
             project = record["project"]
             revoked = record.get("withdraw") or (
