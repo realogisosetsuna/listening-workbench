@@ -129,9 +129,11 @@ def _activated(state, filename, snapshot):
     return set(proof["projects"])
 
 
-def mark_activated(state, sha, effective):
+def mark_activated(state, sha, active_roots):
     """Called under deploy.lock only after the production health and version probes."""
-    projects = {slug for slug, spec in effective.items() if "receipt" in spec}
+    # Inputs are the trusted operator's verified project -> pack paths.
+    # No runtime binding or change to the application schema is made here.
+    projects = set(active_roots)
     if not projects:
         return
     state = directory(state)
@@ -139,8 +141,8 @@ def mark_activated(state, sha, effective):
     filename = sha + ".json"
     snapshot = config(state / "bindings" / filename)
     for slug in projects:
-        for key in ("root", "version", "receipt", "expected_fingerprint"):
-            require(snapshot[slug][key] == effective[slug][key])
+        root = directory(active_roots[slug])
+        require(str(root) == snapshot[slug]["root"] and PACK.fullmatch(root.name) and owned(root))
     # A later restart may narrow the visible set. Keep older evidence for
     # rollback without crediting any project that has never actually run.
     folder = state / "activated"
@@ -174,7 +176,15 @@ def inventory(cfg):
     final = set()
     settings = config(state.parent / "deploy.json")
     require(settings["state"] == str(state.parent))
-    pending = config(Path(settings["runtime"]) / "projects.json")
+    manual = Path(settings["runtime"]) / "projects.json"
+    with opened(manual.parent, runtime=True) as fd:
+        try:
+            os.stat(manual.name, dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            pending = {}
+        else:
+            pending = config(manual)
+        require(os.path.samestat(os.fstat(fd), manual.parent.lstat()))
     for spec in pending.values():
         path = Path(spec["root"])
         require(
@@ -348,12 +358,7 @@ def finish_copy(path, verify_lock):
     with opened(path) as parent, opened(path.parent) as vault:
         os.fsync(vault)
         os.fsync(parent)
-    try:
-        verify_lock()
-        require(os.path.samestat(before, destination.lstat()) and size(path.parent, destination) <= budget)
-        require(owned(destination))
-        return destination
-    except BaseException:
-        if os.path.samestat(before, destination.lstat()) and not os.path.lexists(source):
-            exclusive_move(destination, source)
-        raise
+    verify_lock()
+    require(os.path.samestat(before, destination.lstat()) and size(path.parent, destination) <= budget)
+    require(owned(destination))
+    return destination

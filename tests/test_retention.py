@@ -114,6 +114,35 @@ class RetentionTests(unittest.TestCase):
                 r.finish_copy(folder, verify)
         self.assertFalse(list(self.vault.iterdir()))
 
+    def test_replaced_lock_after_final_rename_never_removes_a_pack(self):
+        rename = r.exclusive_move
+        lock = self.state.parent / "staging.lock"
+        with self.assertRaises(ValueError), r.staging(self.cfg, 10) as (path, verify):
+            (path / "data").mkdir()
+            (path / "data/manifest.jsonl").write_bytes(b"{}")
+
+            def replace(source, target):
+                rename(source, target)
+                lock.unlink()
+                self.enterContext(r.locked(lock))
+
+            with patch.object(r, "exclusive_move", replace):
+                r.finish_copy(path, verify)
+        (pack,) = self.vault.iterdir()
+        self.assertTrue(r.owned(pack))
+        self.assertEqual(list(r.inventory(self.cfg)), [pack])
+
+    def test_absent_manual_projects_is_distinct_from_an_invalid_file(self):
+        self.projects.unlink()
+        r.check_capacity(self.cfg, 10)
+        self.projects.symlink_to("missing")
+        with self.assertRaises(ValueError):
+            r.check_capacity(self.cfg, 10)
+        self.projects.unlink()
+        self.projects.write_text("bad json")
+        with self.assertRaises(ValueError):
+            r.check_capacity(self.cfg, 10)
+
     def test_no_extraneous_pages_beside_the_copy(self):
         with r.staging(self.cfg, 2) as (folder, verify):
             (folder / "data").mkdir()
@@ -171,13 +200,13 @@ class RetentionTests(unittest.TestCase):
         sha = (self.base / "current").resolve().name
         file = self.snap / (sha + ".json")
         snapshot = {
-            key: dict(root=str(self.pack(n)), receipt="proof", version="v1", expected_fingerprint="f" * 64)
+            key: dict(root=str(self.pack(n)), version="v1", codes=["demo"])
             for n, key in enumerate(("active", "hidden"))
         }
         file.write_text(json.dumps(snapshot))
         with self.assertRaises(ValueError):
             r.check_capacity(self.cfg, r.LIMIT - 10)
-        r.mark_activated(self.base, sha, {"active": snapshot["active"]})
+        r.mark_activated(self.base, sha, {"active": snapshot["active"]["root"]})
         r.check_capacity(self.cfg, r.LIMIT - 10)
         with self.assertRaises(ValueError):
             r.check_capacity(self.cfg, r.LIMIT)
@@ -187,7 +216,7 @@ class RetentionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             r.check_capacity(self.cfg, r.LIMIT - 10)
         file.write_text(json.dumps(snapshot))
-        r.mark_activated(self.base, sha, {"hidden": snapshot["hidden"]})
+        r.mark_activated(self.base, sha, {"hidden": snapshot["hidden"]["root"]})
         r.check_capacity(self.cfg, r.LIMIT)
         (self.base / "activated" / file.name).rename(self.base / "activated" / f"{2:040x}.json")
         with self.assertRaises(ValueError):
