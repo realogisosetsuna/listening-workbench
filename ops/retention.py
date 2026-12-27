@@ -116,8 +116,7 @@ def records(path):
 
 
 def _tree_digest(root):
-    # Only for activation and inode-changing restores. Do not read every
-    # historical WAV during ordinary capacity checks.
+    # Inventory callers cache each unique root only for one locked scan.
     def visit(fd):
         before = os.fstat(fd)
         require(before.st_uid == os.getuid() and not before.st_mode & 0o077)
@@ -141,7 +140,7 @@ def _tree_digest(root):
         return visit(fd)
 
 
-def _package_key(spec, prior=None):
+def _package_key(spec, cache):
     # Audience changes have no bearing on physical storage. The same
     # approved material keeps its storage identity on a narrower rollback.
     root = directory(spec["root"])
@@ -150,18 +149,12 @@ def _package_key(spec, prior=None):
     require(re.fullmatch(r"[0-9]+:[0-9]+:" + root.name, stored))
     immutable = {k: v for k, v in spec.items() if k not in ("codes", "roles", "listener_visible")}
     binding = hashlib.sha256(json.dumps(immutable, sort_keys=True).encode()).hexdigest()
-    if prior is not None:
-        require(prior["binding"] == binding and prior["marker"] == stored)
-        if not owned(root):
-            # A trusted restore preserved xattrs but changed the device or
-            # inode. Accept it only on a full content match with the receipt.
-            require(_tree_digest(root) == prior["tree"])
-        return prior
-    require(owned(root))
-    return dict(binding=binding, marker=stored, tree=_tree_digest(root))
+    if root not in cache:
+        cache[root] = _tree_digest(root)
+    return dict(binding=binding, marker=stored, tree=cache[root])
 
 
-def _activated(state, filename, snapshot):
+def _activated(state, filename, snapshot, cache):
     receipt = state / "activated" / filename
     if not os.path.lexists(receipt):
         return {}
@@ -173,7 +166,7 @@ def _activated(state, filename, snapshot):
     # unreferenced files remain charged and are never deleted here.
     projects = {k: v for k, v in projects.items() if k in snapshot}
     for slug, key in projects.items():
-        require(_package_key(snapshot[slug], key) == key)
+        require(_package_key(snapshot[slug], cache) == key)
     return projects
 
 
@@ -196,13 +189,27 @@ def mark_activated(state, sha, active_roots):
     folder = state / "activated"
     folder.mkdir(mode=0o700, exist_ok=True)
     directory(folder)
-    previous = _activated(state, filename, snapshot)
+    cache = {}
+    previous = _activated(state, filename, snapshot, cache)
     if projects <= previous.keys():
         return
-    proof = dict(
-        release=sha,
-        projects=previous | {slug: _package_key(snapshot[slug]) for slug in projects - previous.keys()},
-    )
+    updated = dict(previous)
+    for slug in projects - previous.keys():
+        spec = snapshot[slug]
+        key = _package_key(spec, cache)
+        # A different deployment may reuse a restored package. Check all
+        # matching receipts before crediting it for this release. A new pack
+        # without an existing approved identity still needs its original inode.
+        known = False
+        for name, _, row in records(folder):
+            require(row["release"] + ".json" == name)
+            prior = row["projects"].get(slug)
+            if prior and prior["binding"] == key["binding"]:
+                require(prior == key)
+                known = True
+        require(known or owned(Path(spec["root"])))
+        updated[slug] = key
+    proof = dict(release=sha, projects=updated)
     tmp = folder / (".staging-" + secrets.token_hex(16))
     with tmp.open("x", encoding="utf-8") as stream:
         os.fchmod(stream.fileno(), 0o600)
@@ -256,6 +263,7 @@ def inventory(cfg):
     state = directory(cfg["state"])
     vault = directory(cfg["publish"]["vault"])
     final = set()
+    cache = {}
     settings = config(state.parent / "deploy.json")
     require(settings["state"] == str(state.parent))
     manual = Path(settings["runtime"]) / "projects.json"
@@ -271,7 +279,7 @@ def inventory(cfg):
         path = Path(spec["root"])
         disjoint(path, vault)
     for filename, _, snapshot in records(state.parent / "bindings"):
-        activated = _activated(state.parent, filename, snapshot)
+        activated = _activated(state.parent, filename, snapshot, cache)
         for slug, spec in snapshot.items():
             path = Path(spec["root"])
             require(path.is_absolute() and not vault.is_relative_to(path.resolve()))

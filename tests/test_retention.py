@@ -219,10 +219,21 @@ class RetentionTests(unittest.TestCase):
         root = self.pack(1)
         (self.snap / (sha + ".json")).write_text(json.dumps({"test": {"root": str(root)}}))
         r.mark_activated(self.base, sha, {"test": str(root)})
+        (root / "audio/q.wav").write_bytes(b"changed!")
+        with self.assertRaises(ValueError):
+            r.check_capacity(self.cfg, r.LIMIT)
+        (root / "audio/q.wav").write_bytes(b"12345678")
         backup = root.rename(self.base / "backup")
         shutil.copytree(backup, root)
         r.check_capacity(self.cfg, r.LIMIT)
         r.mark_activated(self.base, sha, {"test": str(root)})
+        other = (self.base / "previous").resolve().name
+        (self.snap / (other + ".json")).write_bytes((self.snap / (sha + ".json")).read_bytes())
+        for release in [other, sha]:
+            (self.base / "current").unlink()
+            (self.base / "current").symlink_to(self.base / "releases" / release)
+            r.mark_activated(self.base, release, {"test": str(root)})
+            r.check_capacity(self.cfg, r.LIMIT)
         (root / "audio/q.wav").write_bytes(b"replaced")
         with self.assertRaises(ValueError):
             r.check_capacity(self.cfg, 1)
