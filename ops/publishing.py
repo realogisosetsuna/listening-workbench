@@ -13,7 +13,7 @@ import subprocess
 import sys
 from contextlib import closing
 
-from ops import intake
+from ops import intake, retention
 from ops.retention import (
     RECORD,
     DAY,
@@ -118,7 +118,8 @@ def manual_rules(runtime, vault, projects, *, strict):
     for slug, rule in manual.items():
         try:
             check(slug not in projects and "receipt" not in rule and "expected_fingerprint" not in rule)
-            outside(rule, vault)
+            if vault is not None:
+                outside(rule, vault)
             scope(rule, {})
             valid[slug] = rule
         except errors:
@@ -139,14 +140,26 @@ def restricted(settings, snapshot, *, activating=False, release=None):
         check(not any({"receipt", "roles", "expected_fingerprint"} & s.keys() for s in snapshot.values()))
         if not snapshot:
             return {}
-        manual = load(Path(settings["runtime"]) / "projects.json")
-        return {
-            k: v
-            for k, v in snapshot.items()
-            if k in manual
-            and set(scope(v, {})) <= set(scope(manual[k], {}))
-            and (not v.get("listener_visible") or manual[k].get("listener_visible"))
-        }
+        manual = manual_rules(Path(settings["runtime"]), None, {}, strict=False)
+        live = credentials(Path(settings["runtime"]))
+        effective = {}
+        for slug, spec in snapshot.items():
+            if slug not in manual:
+                continue
+            rule = manual[slug]
+            visible = spec.get("listener_visible", False) and rule.get("listener_visible", False)
+            limit = scope(rule, live)
+            ids = [
+                k
+                for k in scope(spec, live)
+                if k in live and live[k] == limit.get(k) and (live[k] != "listener" or visible)
+            ]
+            if ids:
+                active = dict(spec, codes=ids)
+                if "listener_visible" in spec:
+                    active["listener_visible"] = visible
+                effective[slug] = active
+        return effective
     state = private(settings["state"])
     cfg = load(state / "review.json")
     policy = cfg["publish"]
@@ -185,7 +198,12 @@ def restricted(settings, snapshot, *, activating=False, release=None):
             rule = manual[slug]
             frozen = scope(spec, settings.get("legacy_roles"))
             ceiling = scope(rule, frozen)
-        ids = [k for k in frozen if k in live and live[k] == frozen[k] == ceiling.get(k)]
+        visible = spec.get("listener_visible", False) and rule.get("listener_visible", False)
+        ids = [
+            k
+            for k in frozen
+            if k in live and live[k] == frozen[k] == ceiling.get(k) and (live[k] != "listener" or visible)
+        ]
         if ids:
             active = dict(spec, codes=ids)
             if "listener_visible" in spec:
@@ -238,7 +256,11 @@ def recheck(cfg, record):
     slug = record["project"]
     proof = record["publication"]
     spec = proof["spec"]
-    check(settings.get("publisher") is True and not (state / "paused").exists())
+    check(
+        settings.get("publisher") is True
+        and not (state / "paused").exists()
+        and not os.path.lexists(state / "switch-from")
+    )
     check((state / "current").resolve(strict=True).name == record["base"])
     check(slug not in load(runtime / "projects.json"))
     check(
@@ -323,7 +345,7 @@ def prepare(cfg, record, git):
     check(slug not in load(runtime / "projects.json"))
     vault = private(cfg["publish"]["vault"])
     current = (state / "current").resolve(strict=True)
-    check(not (state / "paused").exists())
+    check(not (state / "paused").exists() and not os.path.lexists(state / "switch-from"))
     check(shutil.disk_usage(vault).free > rule["max_bytes"] + (2 << 30))
     previous = load(state / "bindings" / (record["base"] + ".json")).get(slug, {})
 
@@ -368,10 +390,27 @@ def receipt(cfg, slug, commit, git):
     raise ValueError("Waiting for exact PR publication evidence")
 
 
+def activated(cfg, slug, spec):
+    state = private(Path(cfg["state"]).parent)
+    receipts = state / "activated"
+    if not os.path.lexists(receipts):
+        return False
+    key = retention._package_key(spec, {})
+    for name, _, row in retention.records(receipts):
+        check(name == row["release"] + ".json" and SHA.fullmatch(row["release"]))
+        if row["projects"].get(slug) == key:
+            snapshot = retention.config(state / "bindings" / name)
+            check(snapshot.get(slug) == spec)
+            return True
+    return False
+
+
 def check_activation(cfg, runtime, slug, evidence):
     spec = evidence["spec"]
     # Only a previously activated fingerprint may cross a later pause or revocation.
-    if not check_version(runtime, slug, spec["version"], replay=evidence["fingerprint"]):
+    if not check_version(runtime, slug, spec["version"], replay=evidence["fingerprint"]) or not activated(
+        cfg, slug, spec
+    ):
         rule = authorized(cfg, slug, evidence["rule"]["author"])
         check(rule == evidence["rule"])
         check(all(spec[key] == value for key, value in permissions(runtime, rule).items()))
@@ -415,6 +454,7 @@ def compose(settings, git, current, sha, release):
         # confirms the exact frozen releases were already activated.
         for prior in older:
             proof = receipt(cfg, slug, prior, git)
+            check(activated(cfg, slug, proof["spec"]))
             check_version(runtime, slug, proof["spec"]["version"], replay=proof["fingerprint"], required=True)
         evidence = receipt(cfg, slug, latest, git)
         spec = evidence["spec"]

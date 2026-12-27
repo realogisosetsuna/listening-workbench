@@ -559,6 +559,12 @@ class ReviewIntakeTests(unittest.TestCase):
         self.prepare.assert_not_called()
         self.current.unlink()
         self.current.symlink_to(self.current.parent / fixture.BASE)
+        marker = self.current.parent / "switch-from"
+        marker.symlink_to(self.cfg["state"])
+        review.run_once(self.cfg)
+        self.prepare.assert_not_called()
+        self.assertFalse(self.signals())
+        marker.unlink()
         self.recheck.side_effect = lambda *_: self.current.unlink()
         review.run_once(self.cfg)
         self.assertNotIn("PUT", self.signals())

@@ -410,6 +410,8 @@ def approved(reports, count, base, head):
 
 def deployed(cfg, base):
     current = cfg["state"].parent / "current"
+    if os.path.lexists(current.parent / "switch-from") or (current.parent / "paused").exists():
+        return False
     try:
         return current.is_symlink() and current.is_dir() and current.resolve(strict=True).name == base
     except (OSError, RuntimeError):

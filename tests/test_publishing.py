@@ -309,6 +309,13 @@ class PublishingTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 retention.check_capacity(self.cfg, retention.LIMIT)
             (self.state / "paused").unlink()
+            cfg = publishing.load(self.state / "review.json")
+            cfg["publish"]["projects"]["first"]["enabled"] = False
+            cfg["authors"] = {}
+            write(self.state / "review.json", cfg)
+            with self.assertRaises(ValueError):
+                publishing.check_snapshot(self.settings, release, activating=True)
+            write(self.state / "review.json", self.cfg)
             with patch.object(deploy, "healthy"):
                 deploy.deploy(self.settings, release, rehearsed=active)
                 retention.check_capacity(self.cfg, retention.LIMIT)
@@ -359,6 +366,33 @@ class PublishingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             publishing.restricted(dict(self.settings, publisher=False), mapping)
 
+    def test_legacy_restart_isolates_unavailable_manual_rules(self):
+        cfg = dict(self.settings)
+        for name in ("publisher", "legacy_roles", "legacy_sha"):
+            cfg.pop(name, None)
+        write(self.state / "review.json", {})
+        manual = Path(cfg["runtime"]) / "projects.json"
+        snapshot = dict(self.manual, second=self.manual["manual"])
+        wide = {"manual": dict(snapshot["manual"], codes=["dev", "rate"])}
+        self.assertEqual(publishing.restricted(cfg, wide), self.manual)
+        manual.unlink()
+        self.assertEqual(publishing.restricted(cfg, snapshot), {})
+        manual.write_text("{")
+        self.assertEqual(publishing.restricted(cfg, snapshot), {})
+        write(manual, dict(self.manual, second={"codes": "dev"}))
+        self.assertEqual(publishing.restricted(cfg, snapshot), self.manual)
+
+    def mark_served(self, sha):
+        snap = publishing.load(self.snapshots / (sha + ".json"))
+        release = self.state / "releases" / sha
+        release.mkdir(parents=True, exist_ok=True)
+        previous = (self.state / "current").resolve()
+        deploy.switch(self.state / "current", release)
+        try:
+            retention.mark_activated(self.state, sha, {"first": snap["first"]["root"]})
+        finally:
+            deploy.switch(self.state / "current", previous)
+
     def test_disabled_config_does_not_restore_revoked_access(self):
         self.merge(self.request())
         snapshot = self.compose()
@@ -404,6 +438,7 @@ class PublishingTests(unittest.TestCase):
         self.activate(receipt)
         current = self.git("rev-parse", "HEAD")
         self.snapshot(current, saved)
+        self.mark_served(current)
         path = Path(self.settings["runtime"]) / "credentials.json"
         original = publishing.load(path)
         for credentials in [dict(codes=[]), original]:
@@ -451,6 +486,10 @@ class PublishingTests(unittest.TestCase):
         old = self.compose()
         self.snapshot(current, old)
         publishing.check_snapshot(self.settings, self.state / current)
+        with patch.dict(rule, codes=["observer"], roles={"observer": "listener"}, listener_visible=False):
+            write(self.state / "review.json", self.cfg)
+            self.assertEqual(set(publishing.restricted(self.settings, old)), {"manual"})
+        write(self.state / "review.json", self.cfg)
         swapped = publishing.load(creds)
         swapped["codes"][0]["role"], swapped["codes"][1]["role"] = "annotator", "developer"
         write(creds, swapped)
@@ -464,6 +503,7 @@ class PublishingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             publishing.check_snapshot(self.settings, self.state / current, activating=True)
         self.activate(receipt)
+        self.mark_served(current)
         updated = publishing.check_snapshot(self.settings, self.state / current)["first"]
         self.git("commit", "--allow-empty", "-qm", "Later")
         self.assertEqual(self.compose(current), old)
@@ -531,6 +571,7 @@ class PublishingTests(unittest.TestCase):
                     (version, receipt["publication"]["fingerprint"]),
                 )
                 db.commit()
+            self.mark_served(self.git("rev-parse", "HEAD"))
             self.assertEqual(self.compose(sha1), expected)
         self.cfg["publish"]["projects"]["first"].update(
             enabled=False, codes=["rate"], roles={"rate": "annotator"}
