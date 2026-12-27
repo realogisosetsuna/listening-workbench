@@ -105,6 +105,14 @@ class SubmitProjectTests(unittest.TestCase):
         self.invoke(ok=True)
         self.assertTrue(self.target.exists())
 
+    def test_reject_bare_cr_before_claiming_head(self):
+        raw = self.manifest.read_bytes()
+        self.manifest.write_bytes(raw.replace(b"{", b"{\r", 1))
+        self.invoke()
+        self.assertFalse(self.target.exists())
+        self.manifest.write_bytes(raw.replace(b"\n", b"\r\n"))
+        self.invoke(ok=True)
+
     def test_misdeclared_pcm_can_be_fixed_at_same_commit(self):
         raw = self.wav.read_bytes()
         forged = bytearray(raw)

@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
+import shutil
 from pathlib import Path
 import tempfile
 import time
@@ -212,6 +213,19 @@ class RetentionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             r.check_capacity(self.cfg, r.LIMIT)
         self.assertTrue(temp.exists())
+
+    def test_restored_package_must_match_original_bytes(self):
+        sha = (self.base / "current").resolve().name
+        root = self.pack(1)
+        (self.snap / (sha + ".json")).write_text(json.dumps({"test": {"root": str(root)}}))
+        r.mark_activated(self.base, sha, {"test": str(root)})
+        backup = root.rename(self.base / "backup")
+        shutil.copytree(backup, root)
+        r.check_capacity(self.cfg, r.LIMIT)
+        r.mark_activated(self.base, sha, {"test": str(root)})
+        (root / "audio/q.wav").write_bytes(b"replaced")
+        with self.assertRaises(ValueError):
+            r.check_capacity(self.cfg, 1)
 
     def test_only_confirmed_visible_projects_receive_credit(self):
         sha = (self.base / "current").resolve().name

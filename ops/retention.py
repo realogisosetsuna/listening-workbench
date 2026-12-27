@@ -15,7 +15,7 @@ import secrets
 import shutil
 import stat
 
-from ops.intake import UnconfirmedCopy, exclusive_move, unique, stable, TRAVERSE, FLAGS
+from ops.intake import read, UnconfirmedCopy, exclusive_move, unique, stable, TRAVERSE, FLAGS
 
 DAY = 86400
 LIMIT = 8 << 30
@@ -115,13 +115,50 @@ def records(path):
         require(stable(directory_before, os.fstat(fd)) and stable(directory_before, Path(path).lstat()))
 
 
-def _package_key(spec):
+def _tree_digest(root):
+    # Only for activation and inode-changing restores. Do not read every
+    # historical WAV during ordinary capacity checks.
+    def visit(fd):
+        before = os.fstat(fd)
+        require(before.st_uid == os.getuid() and not before.st_mode & 0o077)
+        entries = {}
+        for name in sorted(os.listdir(fd)):
+            st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if stat.S_ISDIR(st.st_mode):
+                child = os.open(name, FLAGS | os.O_DIRECTORY, dir_fd=fd)
+                try:
+                    require(stable(st, os.fstat(child)))
+                    entries[name] = ["dir", visit(child)]
+                finally:
+                    os.close(child)
+            else:
+                entries[name] = ["file", hashlib.sha256(read(fd, name, os.getuid(), 64 << 20)).hexdigest()]
+            require(stable(st, os.stat(name, dir_fd=fd, follow_symlinks=False)))
+        require(stable(before, os.fstat(fd)))
+        return hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest()
+
+    with opened(root) as fd:
+        return visit(fd)
+
+
+def _package_key(spec, prior=None):
     # Audience changes have no bearing on physical storage. The same
     # approved material keeps its storage identity on a narrower rollback.
     root = directory(spec["root"])
-    require(PACK.fullmatch(root.name) and owned(root))
+    require(PACK.fullmatch(root.name))
+    stored = os.getxattr(root, MARK, follow_symlinks=False).decode("ascii")
+    require(re.fullmatch(r"[0-9]+:[0-9]+:" + root.name, stored))
     immutable = {k: v for k, v in spec.items() if k not in ("codes", "roles", "listener_visible")}
-    return hashlib.sha256(marker(root) + json.dumps(immutable, sort_keys=True).encode()).hexdigest()
+    binding = hashlib.sha256(json.dumps(immutable, sort_keys=True).encode()).hexdigest()
+    if prior is not None:
+        require(prior["binding"] == binding and prior["marker"] == stored)
+        if not owned(root):
+            # A trusted restore preserved xattrs but changed the device or
+            # inode. Accept it only on a full content match with the receipt.
+            require(_tree_digest(root) == prior["tree"])
+        return prior
+    require(owned(root))
+    return dict(binding=binding, marker=stored, tree=_tree_digest(root))
 
 
 def _activated(state, filename, snapshot):
@@ -136,7 +173,7 @@ def _activated(state, filename, snapshot):
     # unreferenced files remain charged and are never deleted here.
     projects = {k: v for k, v in projects.items() if k in snapshot}
     for slug, key in projects.items():
-        require(_package_key(snapshot[slug]) == key)
+        require(_package_key(snapshot[slug], key) == key)
     return projects
 
 
@@ -153,7 +190,7 @@ def mark_activated(state, sha, active_roots):
     snapshot = config(state / "bindings" / filename)
     for slug in projects:
         root = directory(active_roots[slug])
-        require(str(root) == snapshot[slug]["root"] and PACK.fullmatch(root.name) and owned(root))
+        require(str(root) == snapshot[slug]["root"] and PACK.fullmatch(root.name))
     # A later restart may narrow the visible set. Keep older evidence for
     # rollback without crediting any project that has never actually run.
     folder = state / "activated"
@@ -162,7 +199,10 @@ def mark_activated(state, sha, active_roots):
     previous = _activated(state, filename, snapshot)
     if projects <= previous.keys():
         return
-    proof = dict(release=sha, projects=previous | {slug: _package_key(snapshot[slug]) for slug in projects})
+    proof = dict(
+        release=sha,
+        projects=previous | {slug: _package_key(snapshot[slug]) for slug in projects - previous.keys()},
+    )
     tmp = folder / (".staging-" + secrets.token_hex(16))
     with tmp.open("x", encoding="utf-8") as stream:
         os.fchmod(stream.fileno(), 0o600)

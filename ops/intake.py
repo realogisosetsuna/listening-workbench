@@ -203,6 +203,7 @@ def write_copy(path, data):
 def copy_set(fd, uid, target, obj, budget):
     data = read(fd, "manifest.jsonl", uid, min(LIMIT, budget))
     write_copy(target / "manifest.jsonl", data)
+    require(b"\r" not in data.replace(b"\r\n", b"\n"))
     digest = hashlib.sha256(data)
     available = budget - len(data)
     folders_used, questions = set(), set()

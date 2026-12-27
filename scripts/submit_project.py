@@ -308,6 +308,7 @@ def _submit(project, pr, inbox, data, version, replace_version, service, head, p
     with beneath(pinned, folder, service, directory=True) as (root, identity):
         manifest = read_private(root, "manifest.jsonl", service, stamps, min(LIMIT, MAX_BYTES))
         available = MAX_BYTES - len(manifest)
+        require(b"\r" not in manifest.replace(b"\r\n", b"\n"), "请用 LF 或 CRLF 分隔清单行。")
         digest = hashlib.sha256(manifest)
         for row in io.BytesIO(manifest):
             if not row.strip():
