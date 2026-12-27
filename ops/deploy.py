@@ -27,7 +27,7 @@ OPS = Path(__file__).resolve().parent
 if not __package__:
     sys.path.insert(0, str(OPS.parent))
 
-from ops import publishing
+from ops import publishing, retention
 
 SHA = re.compile(r"[a-f0-9]{40}")
 ASSET = re.compile(r"evaluations/[a-z0-9][a-z0-9_-]{0,79}/(task\.json|page\.html|style\.css|page\.js)")
@@ -303,32 +303,66 @@ def switch(link, release):
     tmp.replace(link)
 
 
+def restore_interrupted(cfg):
+    """A power loss or SIGKILL can interrupt a switch even after current moved."""
+    state = Path(cfg["state"])
+    pending = state / "switch-from"
+    if not os.path.lexists(pending):
+        return
+    previous = pending.resolve(strict=True)
+    switch(state / "current", previous)
+    run("systemctl", "--user", "restart", cfg["unit"])
+    healthy(cfg["port"], previous.name)
+    pending.unlink()
+
+
 def deploy(cfg, release, *, rollback=False, rehearsed=None):
-    if publishing.configured(cfg) and release.name != "legacy":
-        active = publishing.check_snapshot(cfg, release, activating=not rollback)
-        require(active == rehearsed, "Project permissions changed after rehearsal")
+    managed = publishing.configured(cfg)
     state = Path(cfg["state"])
     link = state / "current"
     previous = link.resolve(strict=True)
+    if managed:
+        # Refuse to switch away from a running process if its frozen mapping
+        # cannot be loaded by the trusted launcher during recovery.
+        if previous != release:
+            publishing.check_snapshot(cfg, previous)
+        if release.name != "legacy":
+            active = publishing.check_snapshot(cfg, release, activating=not rollback)
+            require(active == rehearsed, "Project permissions changed after rehearsal")
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
-    snapshot(Path(cfg["runtime"]), Path(cfg["backup_dir"]) / (stamp + ".sqlite3"))
-    if previous == release:
-        if publishing.configured(cfg):
-            run("systemctl", "--user", "restart", cfg["unit"])
+    runtime = Path(cfg["runtime"])
+    snapshot(runtime, Path(cfg["backup_dir"]) / (stamp + ".sqlite3"))
+    if previous == release and not managed:
         healthy(cfg["port"], release.name)
         return
-    switch(link, release)
+    pending = state / "switch-from"
+    require(not os.path.lexists(pending), "Unfinished deployment")
+    switch(pending, previous)
     try:
+        if previous != release:
+            switch(link, release)
         run("systemctl", "--user", "restart", cfg["unit"])
         healthy(cfg["port"], release.name)
+        if managed and release.name != "legacy":
+            require(publishing.check_snapshot(cfg, release) == active, "Permissions changed during restart")
+            for slug, spec in active.items():
+                if "receipt" in spec:
+                    publishing.check_version(
+                        runtime, slug, spec["version"], replay=spec["expected_fingerprint"], required=True
+                    )
+            retention.mark_activated(
+                state, release.name, {k: s["root"] for k, s in active.items() if "receipt" in s}
+            )
+        if previous != release:
+            switch(state / "previous", previous)
+        pending.unlink()
     except BaseException:
-        (state / "paused").touch()
-        # The independent launcher intersects even old grants with the current authorization.
-        switch(link, previous)
-        run("systemctl", "--user", "restart", cfg["unit"])
-        healthy(cfg["port"], previous.name)
+        try:
+            (state / "paused").touch()
+        finally:
+            # Even a failure to record the pause must not strand the old service.
+            restore_interrupted(cfg)
         raise
-    switch(state / "previous", previous)
     print("Serving", release.name, flush=True)
 
 
@@ -349,6 +383,8 @@ def main():
         cfg = json.loads(config.read_text())
         require(Path(cfg["state"]) == state, "Deployment configuration changed")
         cfg.pop("_fresh_binding", None)
+        if not args.stage_only:
+            restore_interrupted(cfg)
         if args.rollback:
             (state / "paused").touch()
             release = (state / "previous").resolve(strict=True)

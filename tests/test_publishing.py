@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from audit import gate
 from core.projects import init_projects, load_project
-from ops import publishing, deploy
+from ops import publishing, deploy, retention
 from run import lines, sample, write
 from hashlib import sha256
 
@@ -176,6 +176,15 @@ class PublishingTests(unittest.TestCase):
             self.code,
         )
 
+    def test_legacy_bootstrap_only_carries_pinned_manual_projects(self):
+        manual = self.compose("legacy")
+        self.assertEqual(manual, {"manual": dict(self.manual["manual"], roles={"dev": "developer"})})
+        with self.assertRaises(FileNotFoundError):
+            self.compose("a" * 40)
+        write(Path(self.settings["runtime"]) / "projects.json", {"first": self.manual["manual"]})
+        with self.assertRaises(ValueError):
+            self.compose("legacy")
+
     def test_independent_publications_and_future_releases_keep_private_copies(self):
         self.merge(self.request())
         self.snapshot(self.git("rev-parse", "HEAD"), self.compose())
@@ -236,7 +245,7 @@ class PublishingTests(unittest.TestCase):
                 init_projects(self.code, self.inbox, self.fail, self.fail, self.fail)
 
     def test_redeploy_retains_original_binding_and_applies_current_ceiling(self):
-        self.merge(self.request())
+        receipt = self.merge(self.request())
         sha = self.git("rev-parse", "HEAD")
         release = self.state / "releases" / sha
         release.mkdir(parents=True)
@@ -264,6 +273,7 @@ class PublishingTests(unittest.TestCase):
         self.assertEqual(set(view), {"first"})
         self.assertEqual(view["first"]["version"], "v1")
         deploy.switch(self.state / "current", release)
+        self.activate(receipt)
         cfg = dict(self.settings, port=8000, unit="test", backup_dir=str(self.inbox))
         with (
             patch.object(deploy, "run") as call,
@@ -272,6 +282,40 @@ class PublishingTests(unittest.TestCase):
         ):
             deploy.deploy(cfg, release, rehearsed=view)
             call.assert_called_once_with("systemctl", "--user", "restart", "test")
+
+    def test_quota_follows_successful_activation_not_snapshot_or_version_registration(self):
+        receipt = self.merge(self.request())
+        sha = self.git("rev-parse", "HEAD")
+        release = self.state / "releases" / sha
+        release.mkdir(parents=True)
+        previous = release.parent / self.base
+        previous.mkdir()
+        self.settings.update(legacy_sha=self.base, port=1, unit="test", backup_dir=str(self.inbox))
+        self.snapshot(sha, self.compose())
+        deploy.switch(self.state / "current", previous)
+        active = publishing.check_snapshot(self.settings, release, activating=True)
+        with self.assertRaises(ValueError):
+            retention.check_capacity(self.cfg, retention.LIMIT)
+
+        def failed(port, version):
+            if version == sha:
+                self.activate(receipt)
+                raise RuntimeError("no health response")
+
+        with patch.object(deploy, "snapshot"), patch.object(deploy, "run"):
+            with patch.object(deploy, "healthy", failed), self.assertRaisesRegex(RuntimeError, "no health"):
+                deploy.deploy(self.settings, release, rehearsed=active)
+            self.assertEqual((self.state / "current").resolve(), previous)
+            with self.assertRaises(ValueError):
+                retention.check_capacity(self.cfg, retention.LIMIT)
+            (self.state / "paused").unlink()
+            with patch.object(deploy, "healthy"):
+                deploy.deploy(self.settings, release, rehearsed=active)
+                retention.check_capacity(self.cfg, retention.LIMIT)
+                legacy = publishing.check_snapshot(self.settings, previous)
+                deploy.deploy(self.settings, previous, rollback=True, rehearsed=legacy)
+                self.assertEqual((self.state / "current").resolve(), previous)
+                retention.check_capacity(self.cfg, retention.LIMIT)
 
     def test_previous_version_must_not_be_reused(self):
         record = self.request()

@@ -1,6 +1,7 @@
 """The private publication step participates in the existing offline review fixture."""
 
 from contextlib import chdir, nullcontext
+from datetime import datetime, timezone
 import fcntl
 import json
 import os
@@ -18,7 +19,7 @@ class ReviewIntakeTests(unittest.TestCase):
         self.addCleanup(self.local.doCleanups)
         self.local.setUp()
         self.rule = {"author": "123", "inbox": "/private/example"}
-        self.proof = {"rule": self.rule, "tree": "e" * 40}
+        self.proof = {"rule": self.rule, "tree": "e" * 40, "spec": {"receipt": self.local.state.name}}
         self.cfg = dict(self.local.cfg, publish={"projects": {"demo": self.rule}})
         base = self.cfg["state"].parent / fixture.BASE
         base.mkdir()
@@ -42,7 +43,12 @@ class ReviewIntakeTests(unittest.TestCase):
         if method == "POST" and payload.get("context") == "workbench-data":
             self.data.insert(0, dict(payload, creator={"login": "owner"}))
         if "/statuses?" in path:
-            response.extend(self.data)
+            response[1:] = self.data
+            if any(
+                body.get("context") == "workbench-review" and body["state"] == "failure"
+                for _, _, body in self.local.events
+            ):
+                response[0].update(state="failure", creator={"login": "owner"})
             response[0]["description"] = f"{self.reviews} review(s) passed against {fixture.BASE[:12]}"
         if path == "/pulls/12":
             return dict(response, mergeable_state=self.mergeable)
@@ -252,7 +258,7 @@ class ReviewIntakeTests(unittest.TestCase):
             ("colleague", "auto", False),
             ("colleague", "required", False),
             ("owner", "required", False),
-            ("owner", "auto", True),
+            ("owner", "auto", False),
         ):
             with self.subTest(login=login, policy=policy):
                 pr["user"]["login"] = login
@@ -327,6 +333,117 @@ class ReviewIntakeTests(unittest.TestCase):
         self.assertEqual(self.record()["stage"], "expired")
         self.assertEqual(self.signals(), ["pending", "success", "failure"])
 
+    def lose_response(self):
+        def drop(repo, path, method="GET", payload=None):
+            result = self.reply(repo, path, method, payload)
+            if method == "PUT":
+                raise TimeoutError()
+            return result
+
+        self.local.api.side_effect = drop
+        with self.assertRaises(TimeoutError):
+            review.run_once(self.cfg)
+        self.assertEqual(self.record()["stage"], "merge-in-flight")
+        self.local.api.side_effect = self.reply
+
+    def server_receipt(self):
+        record = self.record()
+        sha = "d" * 40
+        merged = datetime.fromtimestamp(record["merge_started"], timezone.utc)
+        pr = dict(
+            fixture.PR,
+            state="closed",
+            merged=True,
+            merge_commit_sha=sha,
+            merged_by={"login": "owner"},
+            merged_at=merged.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        )
+        commit = dict(
+            sha=sha,
+            parents=[{"sha": fixture.BASE}],
+            tree={"sha": self.proof["tree"]},
+            message="Example\n\n" + self.local.events[-1][2]["commit_message"],
+        )
+
+        def closed(repo, path, method="GET", payload=None):
+            self.assertEqual(repo, fixture.REPO)
+            self.assertEqual(method, "GET")
+            if path.startswith("/pulls?"):
+                return []
+            return {"/pulls/12": pr, f"/git/commits/{sha}": commit}[path]
+
+        self.local.api.side_effect = closed
+        return pr, commit
+
+    def test_recover_lost_response_after_restart_and_deadline(self):
+        self.lose_response()
+        pr, _ = self.server_receipt()
+        now = self.record()["created"] + review.gate.DAY * 2
+        with patch.object(review.time, "time", return_value=now):
+            review.run_once(self.cfg)
+            review.run_once(self.cfg)
+        receipt = self.record()
+        review.publishing.confirmed(receipt)
+        self.assertEqual(receipt["recovered_at"], now)
+        self.assertEqual(receipt["merged_at"], pr["merged_at"])
+        self.assertEqual(receipt["merge_sha"], pr["merge_commit_sha"])
+        self.assertEqual(self.signals(), ["success", "PUT"])
+        self.assertEqual(self.recheck.call_count, 2)
+        self.assertEqual(self.local.codex.call_count, 2)
+
+    def test_recovery_requires_exact_remote_and_local_evidence(self):
+        self.lose_response()
+        pr, commit = self.server_receipt()
+        record = self.record()
+        other = "f" * 40
+        deadline = datetime.fromtimestamp(record["created"] + review.gate.DAY, timezone.utc)
+        self.enterContext(patch.object(review.time, "time", return_value=deadline.timestamp() + 1))
+        for target, changes in [
+            (pr, dict(merged=False)),
+            (pr, dict(merged_by={"login": "someone"})),
+            (pr, dict(merged_at=deadline.strftime("%Y-%m-%dT%H:%M:%SZ"))),
+            (pr, dict(merged_at="2020-10-10T00:00:00Z")),
+            (pr, dict(number=13)),
+            (pr, dict(user={"id": 777})),
+            (pr, dict(head={"sha": other})),
+            (pr, dict(merge_commit_sha=other)),
+            (commit, dict(tree={"sha": other})),
+            (commit, dict(sha=other)),
+            (commit, dict(parents=[{"sha": fixture.BASE}, {"sha": other}])),
+            (commit, dict(parents=[{"sha": other}])),
+            (commit, dict(message="Manual merge")),
+            (record, dict(reports=[fixture.PASS])),
+            (record, dict(data_status="withdrawn")),
+            (record, dict(observed_sha=other)),
+            (record, dict(withdraw=True)),
+        ]:
+            with self.subTest(change=changes), patch.dict(target, changes):
+                review.save(self.local.state, record)
+                with patch("sys.stderr"):
+                    review.run_once(self.cfg)
+                self.assertNotIn("merge_sha", self.record())
+        review.save(self.local.state, record)
+        with patch("sys.stderr"):
+            self.authorized.side_effect = PermissionError()
+            review.run_once(self.cfg)
+            self.assertNotIn("merge_sha", self.record())
+            self.authorized.side_effect = None
+            self.recheck.side_effect = ValueError()
+            review.run_once(self.cfg)
+            self.assertNotIn("merge_sha", self.record())
+
+    def test_retry_still_open_request_rechecks_ci_and_reuses_request_id(self):
+        self.lose_response()
+        original = self.local.events[-1][2]
+        self.ci_success = False
+        review.run_once(self.cfg)
+        self.assertEqual(self.signals(), ["success", "PUT"])
+        self.ci_success = True
+        review.run_once(self.cfg)
+        self.assertEqual(self.signals(), ["success", "PUT", "PUT"])
+        self.assertEqual(self.local.events[-1][2], original)
+        self.assertEqual(self.record()["stage"], "merged")
+
     def test_late_response_does_not_create_a_merge_receipt(self):
         start = self.record()["created"]
         clock = self.enterContext(patch.object(review.time, "time", return_value=start + 1))
@@ -343,6 +460,9 @@ class ReviewIntakeTests(unittest.TestCase):
         self.assertEqual(result["stage"], "merge-refused")
         self.assertNotIn("merge_sha", result)
         self.assertNotIn("merge_confirmed", result)
+        self.server_receipt()
+        review.run_once(self.cfg)
+        self.assertEqual(self.record()["stage"], "merged")
 
     def test_poll_holds_review_lock_with_or_without_publication(self):
         events = []
@@ -469,7 +589,14 @@ class ReviewIntakeTests(unittest.TestCase):
         self.mergeable = "clean"
         review.run_once(self.cfg)
         self.assertEqual(self.signals(), ["pending", "success", "PUT"])
-        self.assertEqual(self.local.events[-1][2], {"sha": fixture.HEAD, "merge_method": "squash"})
+        self.assertEqual(
+            self.local.events[-1][2],
+            {
+                "sha": fixture.HEAD,
+                "merge_method": "squash",
+                "commit_message": "Workbench-Request: " + self.record()["merge_id"],
+            },
+        )
         self.assertEqual(self.record()["merge_sha"], "d" * 40)
         self.assertEqual(self.record()["stage"], "merged")
         self.assertEqual(self.prepare.call_count, 2)

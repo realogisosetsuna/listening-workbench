@@ -193,7 +193,7 @@ def check_layout(data):
 
 
 def write_copy(path, data):
-    with path.open("xb") as stream:
+    with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as stream:
         require(stream.write(data) == len(data))
         stream.flush()
         # Linux reports asynchronous write errors on the original description.
@@ -203,6 +203,7 @@ def write_copy(path, data):
 def copy_set(fd, uid, target, obj, budget):
     data = read(fd, "manifest.jsonl", uid, min(LIMIT, budget))
     write_copy(target / "manifest.jsonl", data)
+    require(b"\r" not in data.replace(b"\r\n", b"\n"))
     digest = hashlib.sha256(data)
     available = budget - len(data)
     folders_used, questions = set(), set()
@@ -239,7 +240,10 @@ def copy_set(fd, uid, target, obj, budget):
                     require(8000 <= stream.getframerate() <= 192000 and 0 < 2 * channels * n <= len(wav))
                     require(len(stream.readframes(n)) == 2 * n * channels)
                 output = target / path
-                output.parent.mkdir(parents=True, exist_ok=True)
+                directory_path = target
+                for part in folders:
+                    directory_path /= part
+                    directory_path.mkdir(mode=0o700, exist_ok=True)
                 write_copy(output, wav)
                 available -= len(wav)
                 seen[path] = hashlib.sha256(wav).hexdigest(), len(wav)

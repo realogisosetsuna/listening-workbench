@@ -1,11 +1,12 @@
 """Guard private copies. Only the active staging operation removes its own
 scratch directory. Frozen packages are never retired by this module.
 The staging lock serializes all admissions and promotions. A newly published
-snapshot only changes a pack from charged to retained, never the reverse.
+activation receipt only changes a pack from charged to retained, never the reverse.
 """
 
 from contextlib import contextmanager
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -14,7 +15,7 @@ import secrets
 import shutil
 import stat
 
-from ops.intake import exclusive_move, unique, stable, TRAVERSE, FLAGS
+from ops.intake import read, UnconfirmedCopy, exclusive_move, unique, stable, TRAVERSE, FLAGS
 
 DAY = 86400
 LIMIT = 8 << 30
@@ -114,33 +115,182 @@ def records(path):
         require(stable(directory_before, os.fstat(fd)) and stable(directory_before, Path(path).lstat()))
 
 
-def inventory(cfg):
-    """Charge every temp and pack until a release snapshot retains that pack.
+def _tree_digest(root):
+    # Inventory callers cache each unique root only for one locked scan.
+    def visit(fd):
+        before = os.fstat(fd)
+        require(before.st_uid == os.getuid() and not before.st_mode & 0o077)
+        entries = {}
+        for name in sorted(os.listdir(fd)):
+            st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if stat.S_ISDIR(st.st_mode):
+                child = os.open(name, FLAGS | os.O_DIRECTORY, dir_fd=fd)
+                try:
+                    require(stable(st, os.fstat(child)))
+                    entries[name] = ["dir", visit(child)]
+                finally:
+                    os.close(child)
+            else:
+                entries[name] = ["file", hashlib.sha256(read(fd, name, os.getuid(), 64 << 20)).hexdigest()]
+            require(stable(st, os.stat(name, dir_fd=fd, follow_symlinks=False)))
+        require(stable(before, os.fstat(fd)))
+        return hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest()
 
-    Never infer release or eligibility for cleanup from an age, a successful
-    PR, or a missing review. Operator-controlled bindings are append-only.
+    with opened(root) as fd:
+        return visit(fd)
+
+
+def _package_key(spec, cache):
+    # Audience changes have no bearing on physical storage. The same
+    # approved material keeps its storage identity on a narrower rollback.
+    root = directory(spec["root"])
+    require(PACK.fullmatch(root.name))
+    stored = os.getxattr(root, MARK, follow_symlinks=False).decode("ascii")
+    require(re.fullmatch(r"[0-9]+:[0-9]+:" + root.name, stored))
+    immutable = {k: v for k, v in spec.items() if k not in ("codes", "roles", "listener_visible")}
+    binding = hashlib.sha256(json.dumps(immutable, sort_keys=True).encode()).hexdigest()
+    if root not in cache:
+        cache[root] = _tree_digest(root)
+    return dict(binding=binding, marker=stored, tree=cache[root])
+
+
+def _activated(state, filename, snapshot, cache):
+    receipt = state / "activated" / filename
+    if not os.path.lexists(receipt):
+        return {}
+    proof = config(receipt)
+    require(proof["release"] + ".json" == filename)
+    projects = proof["projects"]
+    require(isinstance(projects, dict))
+    # If a study is omitted from a later view it loses quota credit. Its
+    # unreferenced files remain charged and are never deleted here.
+    projects = {k: v for k, v in projects.items() if k in snapshot}
+    for slug, key in projects.items():
+        require(_package_key(snapshot[slug], cache) == key)
+    return projects
+
+
+def mark_activated(state, sha, active_roots):
+    """Called under deploy.lock only after the production health and version probes."""
+    # Inputs are the trusted operator's verified project -> pack paths.
+    # No runtime binding or change to the application schema is made here.
+    projects = set(active_roots)
+    if not projects:
+        return
+    state = directory(state)
+    require(re.fullmatch(r"[a-f0-9]{40}", sha) and (state / "current").resolve(strict=True).name == sha)
+    filename = sha + ".json"
+    snapshot = config(state / "bindings" / filename)
+    for slug in projects:
+        root = directory(active_roots[slug])
+        require(str(root) == snapshot[slug]["root"] and PACK.fullmatch(root.name))
+    # A later restart may narrow the visible set. Keep older evidence for
+    # rollback without crediting any project that has never actually run.
+    folder = state / "activated"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    directory(folder)
+    cache = {}
+    previous = _activated(state, filename, snapshot, cache)
+    if projects <= previous.keys():
+        return
+    updated = dict(previous)
+    for slug in projects - previous.keys():
+        spec = snapshot[slug]
+        key = _package_key(spec, cache)
+        # A different deployment may reuse a restored package. Check all
+        # matching receipts before crediting it for this release. A new pack
+        # without an existing approved identity still needs its original inode.
+        known = False
+        for name, _, row in records(folder):
+            require(row["release"] + ".json" == name)
+            prior = row["projects"].get(slug)
+            if prior and prior["binding"] == key["binding"]:
+                require(prior == key)
+                known = True
+        require(known or owned(Path(spec["root"])))
+        updated[slug] = key
+    proof = dict(release=sha, projects=updated)
+    tmp = folder / (".staging-" + secrets.token_hex(16))
+    with tmp.open("x", encoding="utf-8") as stream:
+        os.fchmod(stream.fileno(), 0o600)
+        json.dump(proof, stream)
+        stream.flush()
+        os.fsync(stream.fileno())
+    tmp.replace(folder / filename)
+    with opened(folder) as fd:
+        os.fsync(fd)
+    with opened(state) as parent:
+        os.fsync(parent)
+
+
+def disjoint(path, vault):
+    """Compare filesystem paths as well as visible names across Linux bind mounts.
+
+    The operator controls the mount namespace. Nested mounts inside either
+    data tree are unsupported. Old, absent manual roots can still be compared.
+    """
+    path = Path(path)
+    require(path.is_absolute())
+    path, vault = path.resolve(), Path(vault).resolve()
+    require(not path.is_relative_to(vault) and not vault.is_relative_to(path))
+
+    def decode(field):
+        return Path(os.fsdecode(re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m[1], 8)]), field)))
+
+    mounts = {}
+    for line in Path("/proc/self/mountinfo").read_bytes().splitlines():
+        _, _, device, root, point, _ = line.split(b" ", 5)
+        point = decode(point)
+        for location in (path, vault):
+            require(point == location or not point.is_relative_to(location))
+            if location.is_relative_to(point):
+                row = (len(point.parts), device, decode(root) / location.relative_to(point))
+                if location not in mounts or mounts[location][0] < row[0]:
+                    mounts[location] = row
+                elif mounts[location][0] == row[0]:
+                    require(mounts[location] == row)
+    _, a, source = mounts[path]
+    _, b, private = mounts[vault]
+    require(a != b or (not source.is_relative_to(private) and not private.is_relative_to(source)))
+
+
+def inventory(cfg):
+    """Keep charging frozen candidates until the production worker has served them.
+
+    A snapshot, PR merge, version registration or current link alone cannot
+    establish successful activation. Interrupted attempts remain charged.
     """
     state = directory(cfg["state"])
     vault = directory(cfg["publish"]["vault"])
     final = set()
+    cache = {}
     settings = config(state.parent / "deploy.json")
     require(settings["state"] == str(state.parent))
-    pending = config(Path(settings["runtime"]) / "projects.json")
+    manual = Path(settings["runtime"]) / "projects.json"
+    with opened(manual.parent, runtime=True) as fd:
+        try:
+            os.stat(manual.name, dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            pending = {}
+        else:
+            pending = config(manual)
+        require(os.path.samestat(os.fstat(fd), manual.parent.lstat()))
     for spec in pending.values():
         path = Path(spec["root"])
-        require(
-            path.is_absolute()
-            and not vault.is_relative_to(path.resolve())
-            and not path.resolve().is_relative_to(vault)
-        )
+        disjoint(path, vault)
     for filename, _, snapshot in records(state.parent / "bindings"):
-        for spec in snapshot.values():
+        activated = _activated(state.parent, filename, snapshot, cache)
+        for slug, spec in snapshot.items():
             path = Path(spec["root"])
             require(path.is_absolute() and not vault.is_relative_to(path.resolve()))
             if path.resolve().is_relative_to(vault):
                 require(path.parent == vault and PACK.fullmatch(path.name))
                 require(re.fullmatch(r"[a-f0-9]{40}\.json", filename) and path == path.resolve())
-                final.add(directory(path))
+                directory(path)
+                if slug in activated:
+                    final.add(path)
+            else:
+                disjoint(path, vault)
     for root in vault.iterdir():
         require(PACK.fullmatch(root.name) or TEMP.fullmatch(root.name))
         directory(root)
@@ -263,13 +413,22 @@ def staging(cfg, max_bytes):
         path = vault / ("wbtemp-" + secrets.token_hex(16))
         path.mkdir(mode=0o700)
         before = path.lstat()
+        quarantine = False
         try:
             claim(path)
             os.setxattr(path, RESERVED, str(max_bytes).encode(), os.XATTR_CREATE, follow_symlinks=False)
             yield path, verify_lock
+        except UnconfirmedCopy:
+            # freeze committed inside this directory but could not confirm
+            # durability. Preserve the evidence under the charged temp name.
+            quarantine = True
+            require(os.path.samestat(before, path.lstat()))
+            os.removexattr(path, RESERVED, follow_symlinks=False)
+            raise
         finally:
             require(os.path.samestat(before, path.lstat()))
-            shutil.rmtree(path)
+            if not quarantine:
+                shutil.rmtree(path)
 
 
 def finish_copy(path, verify_lock):
@@ -287,14 +446,16 @@ def finish_copy(path, verify_lock):
     # name visible. A crash on either side leaves an identifiable copy.
     os.setxattr(source, MARK, marker(source, destination.name), os.XATTR_CREATE, follow_symlinks=False)
     os.removexattr(path, RESERVED, follow_symlinks=False)
+    with opened(source) as child:
+        os.fsync(child)
     verify_lock()
     exclusive_move(source, destination)
-    try:
-        verify_lock()
-        require(os.path.samestat(before, destination.lstat()) and size(path.parent, destination) <= budget)
-        require(owned(destination))
-        return destination
-    except BaseException:
-        if os.path.samestat(before, destination.lstat()) and not os.path.lexists(source):
-            exclusive_move(destination, source)
-        raise
+    # A directory sync error leaves an identifiable, unconfirmed candidate
+    # charged to the quota. Do not hand the name to the publication layer.
+    with opened(path) as parent, opened(path.parent) as vault:
+        os.fsync(vault)
+        os.fsync(parent)
+    verify_lock()
+    require(os.path.samestat(before, destination.lstat()) and size(path.parent, destination) <= budget)
+    require(owned(destination))
+    return destination

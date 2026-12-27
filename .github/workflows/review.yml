@@ -23,7 +23,7 @@ on:
         required: true
         options: [local, codex]
       data_check:
-        description: External studies always require attestation. Select required for an owner-managed study.
+        description: Study PRs always require local data checks. Select required to reject non-study changes.
         type: choice
         options: [auto, required]
         default: auto

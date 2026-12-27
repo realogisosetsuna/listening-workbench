@@ -62,6 +62,12 @@ def main():
 
     with ExitStack() as stack:
         effective = {}
+        if release.name == "legacy":
+            # A legacy baseline never gets a live manual projects file.
+            tmp = stack.enter_context(tempfile.NamedTemporaryFile("w", dir=state))
+            tmp.write("{}")
+            tmp.flush()
+            os.environ["WORKBENCH_BINDINGS"] = tmp.name
         if not options.stage and release.name != "legacy":
             # A previous release might grant a now-revoked role. Always narrow
             # the effective view at process startup without rewriting history.

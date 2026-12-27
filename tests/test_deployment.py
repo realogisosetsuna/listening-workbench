@@ -21,6 +21,29 @@ class DeploymentTests(unittest.TestCase):
         ):
             self.assertFalse(deploy.automatic(modification))
 
+    def test_interrupted_switch_restores_previous_even_if_first_restart_fails(self):
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder)
+            old, new = state / "old", state / "new"
+            old.mkdir()
+            new.mkdir()
+            deploy.switch(state / "switch-from", old)
+            deploy.switch(state / "current", new)
+            cfg = dict(state=folder, unit="unused", port=1)
+            with (
+                patch.object(deploy, "run", side_effect=[OSError("offline"), ""]) as run,
+                patch.object(deploy, "healthy") as healthy,
+            ):
+                with self.assertRaises(OSError):
+                    deploy.restore_interrupted(cfg)
+                self.assertEqual((state / "current").resolve(), old)
+                self.assertTrue((state / "switch-from").exists())
+                deploy.restore_interrupted(cfg)
+                deploy.restore_interrupted(cfg)
+                self.assertEqual(run.call_count, 2)
+                healthy.assert_called_once_with(1, old.name)
+                self.assertFalse((state / "switch-from").exists())
+
     def test_live_backup_and_failed_switch(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

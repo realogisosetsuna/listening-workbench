@@ -23,12 +23,12 @@ PR = {
 
 
 class ReviewGateTests(unittest.TestCase):
-    def test_only_ordinary_single_project_files_use_one_review(self):
+    def test_only_ordinary_single_project_files_qualify_for_data_review(self):
         def record(name, new="100644", change="A"):
             return f":000000 {new} 00 ff {change}\0{name}\0".encode()
 
         page = record("evaluations/comparison/page.js")
-        self.assertEqual(gate.review_count(page + record("evaluations/comparison/task.json")), 1)
+        self.assertEqual(gate.single_project(page + record("evaluations/comparison/task.json")), "comparison")
         for other in (
             record("evaluations/other/page.js"),
             record(".github/workflows/ci.yml"),
@@ -38,9 +38,27 @@ class ReviewGateTests(unittest.TestCase):
             record("audit/gate.py"),
         ):
             with self.subTest(path=other):
-                self.assertEqual(gate.review_count(page + other), 2)
+                self.assertIsNone(gate.single_project(page + other))
         with self.assertRaises(ValueError):
-            gate.review_count(b"")
+            gate.single_project(b"")
+
+    def test_deletion_is_manual_single_study_rollback_only(self):
+        deleted = b":100644 000000 aa bb D\0evaluations/demo/page.js\0"
+        self.assertTrue(gate.rollback_only(deleted))
+        self.assertIsNone(gate.single_project(deleted))
+        for extra in (
+            deleted.replace(b"demo", b"other"),
+            deleted.replace(b" D", b" M"),
+            deleted.replace(b"page.js", b"data"),
+        ):
+            self.assertFalse(gate.rollback_only(deleted + extra))
+        self.states = []
+        good = json.dumps(PASS)
+        self.simulate("local", 2, good, good, raw=deleted)
+        self.assertEqual(self.states[-1], (HEAD, "success"))
+        with self.assertRaises(ValueError):
+            self.simulate("local", 2, good, good, raw=deleted, who="contributor")
+        self.assertEqual(self.states[-1], (HEAD, "failure"))
 
     def test_external_pr_cannot_spend_key(self):
         for event_name in ("pull_request_target", "pull_request", "push"):
@@ -95,7 +113,7 @@ class ReviewGateTests(unittest.TestCase):
                 gate.report(json.dumps(obj), BASE, HEAD)
         self.assertEqual(gate.report(json.dumps(PASS), BASE, HEAD), PASS)
 
-    def simulate(self, mode, rounds, primary, secondary=None, *, hosted=False):
+    def simulate(self, mode, rounds, primary, secondary=None, *, hosted=False, raw=b"", who="owner"):
         inputs = {
             "mode": mode,
             "pr": "12",
@@ -126,7 +144,8 @@ class ReviewGateTests(unittest.TestCase):
             }
             with (
                 patch.dict(os.environ, env),
-                patch.object(gate, "api", return_value=dict(PR, user={"login": "owner"})),
+                patch.object(gate, "api", return_value=dict(PR, user={"login": who})),
+                patch.object(gate, "git", return_value=raw),
                 patch.object(gate, "patch", return_value=("task" if rounds == 1 else None, "test")),
                 patch.object(
                     gate,
@@ -139,10 +158,12 @@ class ReviewGateTests(unittest.TestCase):
     def test_local_and_hosted_require_fresh_independent_results(self):
         good = json.dumps(PASS)
         for hosted, mode in ((True, "codex"), (False, "local")):
-            for rounds in (1, 2):
-                self.states = []
-                self.simulate(mode, rounds, good, good if rounds == 2 else None, hosted=hosted)
-                self.assertEqual(self.states[-1], (HEAD, "success"))
+            self.states = []
+            with self.assertRaises(ValueError):
+                self.simulate(mode, 1, good, hosted=hosted)
+            self.assertNotIn((HEAD, "success"), self.states)
+            self.simulate(mode, 2, good, good, hosted=hosted)
+            self.assertEqual(self.states[-1], (HEAD, "success"))
             for second in (None, "", json.dumps(dict(PASS, head="e" * 40)), "bogus"):
                 self.states = []
                 with self.assertRaises(ValueError):

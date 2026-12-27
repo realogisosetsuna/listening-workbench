@@ -433,6 +433,12 @@ class IntakeTests(unittest.TestCase):
         os.mkfifo(self.wav, 0o600)
         self.rejected()
 
+    def test_copy_permissions_are_independent_of_umask(self):
+        self.addCleanup(os.umask, os.umask(0o022))
+        intake.freeze(**self.args)
+        for p in [self.target, *self.target.rglob("*")]:
+            self.assertEqual(p.stat().st_mode & 0o777, 0o700 if p.is_dir() else 0o600)
+
     def test_operator_stages_only_validated_copies(self):
         from ops import retention
 

@@ -21,6 +21,7 @@ from ops.retention import (
     opened,
     check_capacity as reserve,
     directory as private,
+    disjoint,
 )
 
 SLUG = re.compile(r"[a-z0-9][a-z0-9_-]{0,79}")
@@ -92,6 +93,7 @@ def configured(settings):
 
 
 def outside(spec, vault):
+    disjoint(spec["root"], vault)
     root = Path(spec["root"])
     check(
         root.is_absolute()
@@ -381,7 +383,9 @@ def compose(settings, git, current, sha, release):
     cfg = load(state / "review.json")
     check(cfg["repo"] == settings["repo"] and Path(cfg["state"]) == state / "review-state")
     runtime = Path(settings["runtime"])
-    previous = load(state / "bindings" / (current + ".json"))
+    # The initial legacy launcher has no project loader or Git base.
+    # Never treat a missing snapshot for a real release as a fresh install.
+    previous = {} if current == "legacy" else load(state / "bindings" / (current + ".json"))
     projects = cfg["publish"]["projects"]
     vault = private(cfg["publish"]["vault"])
     manual = manual_rules(runtime, vault, projects, strict=True)
@@ -398,6 +402,9 @@ def compose(settings, git, current, sha, release):
             check(slug not in manual)
     for slug in projects:
         check(SLUG.fullmatch(slug))
+        if current == "legacy":
+            # Private publications require an exact reviewed parent SHA.
+            continue
         directory = "evaluations/" + slug + "/"
         commit = git("log", "--first-parent", "--format=%H", current + ".." + sha, "--", directory)
         if not commit:

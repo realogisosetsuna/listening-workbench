@@ -49,7 +49,7 @@ def check_pr(pr, repo, base, head):
 
 
 def single_project(raw):
-    """Parse git diff --raw -z --no-renames. Unknown scopes need two reviewers."""
+    """Parse git diff --raw -z --no-renames for the isolated project rule."""
     fields = raw.split(b"\0")
     need(
         fields[-1] == b"" and len(fields) >= 3 and len(fields) % 2 == 1,
@@ -65,8 +65,18 @@ def single_project(raw):
     return projects.pop().decode("ascii") if len(projects) == 1 else None
 
 
-def review_count(raw):
-    return 1 if single_project(raw) is not None else 2
+def rollback_only(raw):
+    """Owner-only manual removal, never a single_project auto-merge."""
+    fields = raw.split(b"\0")
+    if fields[-1] or len(fields) < 3 or len(fields) % 2 != 1:
+        return False
+    projects = set()
+    for header, path in zip(fields[:-1:2], fields[1::2]):
+        match = PAGE.fullmatch(path)
+        if not match or header.split()[:2] != [b":100644", b"000000"] or not header.endswith(b" D"):
+            return False
+        projects.add(match[1])
+    return len(projects) == 1
 
 
 def report(text, base, head):
@@ -127,7 +137,7 @@ def patch(number, base, head):
 
 def review_input(number, base, head, lens, project, diff, contract):
     rules = Path(__file__).with_name("reviewer.md").read_text(encoding="utf-8")
-    rounds = 1 if project else 2
+    rounds = 2
     return "\n".join(
         [
             rules,
@@ -213,7 +223,7 @@ def waiting(base):
 
 def publish(number, base, head, rounds, texts, private=False):
     """Only explicitly successful, matching reports can produce a green status."""
-    need(rounds in (1, 2), "Invalid review count")
+    need(rounds == 2, "Invalid review count")
     try:
         reports = [report(value, base, head) for value in texts]
         need(len(reports) >= rounds, "Missing independent review")
@@ -274,13 +284,20 @@ def actions(command):
     # deletion or multiple studies. Never drop a data check on that path.
     if not project and (
         required
-        or external
-        and git("diff", "--no-renames", "--name-only", "-z", base, head, "--", "evaluations")
+        or (
+            git("diff", "--no-renames", "--name-only", "-z", base, head, "--", "evaluations")
+            and (
+                external
+                or mode != "local"
+                or not rollback_only(git("diff", "--no-renames", "--raw", "-z", base, head, "--"))
+            )
+        )
     ):
         status(head, "failure", "Submit one evaluation separately for private data review")
         raise ValueError("Data approval requires an isolated evaluation")
-    private = required or (external and project is not None)
-    rounds = 1 if project and not private else 2
+    private = project is not None
+    need(not private or mode == "local", "Studies require node-side data approval")
+    rounds = 2
     if mode == "local":
         texts = [args["primary"]]
         if args.get("secondary"):

@@ -37,6 +37,7 @@ class LocalReviewTests(unittest.TestCase):
         self.cfg = review.configuration(self.config)
         self.state = self.cfg["state"] / f"12-{BASE}-{HEAD}.json"
         self.events = []
+        self.statuses = []
         self.api = self.enterContext(patch.object(review, "api", side_effect=self.reply))
         self.diff = self.enterContext(
             patch.object(review, "read_patch", return_value=("demo", "new field", "doc"))
@@ -47,6 +48,8 @@ class LocalReviewTests(unittest.TestCase):
         self.assertEqual(repo, REPO)
         if method != "GET":
             self.events.append((method, path, payload))
+            if payload.get("context") == "workbench-data":
+                self.statuses.insert(0, dict(payload, creator={"login": "owner"}))
             return {"merged": True, "sha": "d" * 40} if method == "PUT" else None
         if path.startswith("/pulls?"):
             return [PR]
@@ -64,10 +67,10 @@ class LocalReviewTests(unittest.TestCase):
                     "context": "workbench-review",
                     "state": "success",
                     "creator": {"login": "github-actions[bot]"},
-                    "description": f"1 review(s) passed against {BASE[:12]}",
+                    "description": f"2 review(s) passed against {BASE[:12]}",
                     "target_url": url + "1",
                 }
-            ]
+            ] + self.statuses
         if "/check-runs?" in path:
             return {
                 "check_runs": [
@@ -106,10 +109,77 @@ class LocalReviewTests(unittest.TestCase):
         self.assertEqual([e[0] for e in self.events], ["POST"])
         review.run_once(self.cfg)
         review.run_once(self.cfg)
-        self.codex.assert_called_once()
-        self.assertEqual([e[0] for e in self.events], ["POST", "PUT"])
-        self.assertEqual(self.events[1][2], {"sha": HEAD, "merge_method": "squash"})
+        self.assertEqual(self.codex.call_count, 2)
+        self.assertEqual([e[0] for e in self.events], ["POST", "POST", "PUT"])
+        self.assertEqual(self.events[2][2], {"sha": HEAD, "merge_method": "squash"})
         self.assertEqual(json.loads(self.state.read_text())["stage"], "merged")
+
+    def test_withdraw_before_issuing_any_proof(self):
+        review.run_once(self.cfg)
+        record = json.loads(self.state.read_text())
+        record["withdraw"] = True
+        review.save(self.state, record)
+        self.events.clear()
+        review.run_once(self.cfg)
+        review.run_once(self.cfg)
+        self.assertEqual(self.events, [])
+        self.assertEqual(json.loads(self.state.read_text())["stage"], "expired")
+
+    def test_withdrawal_rechecks_a_workflow_finishing_after_the_status(self):
+        review.run_once(self.cfg)
+        record = json.loads(self.state.read_text())
+        record.update(data_attempt=True, withdraw=True)
+        review.save(self.state, record)
+
+        def in_progress(repo, path, method="GET", payload=None):
+            result = self.reply(repo, path, method, payload)
+            if path == "/actions/runs/1":
+                result.update(status="in_progress", conclusion=None)
+            return result
+
+        self.api.side_effect = in_progress
+        self.events.clear()
+        review.run_once(self.cfg)
+        self.assertFalse(self.events)
+        self.api.side_effect = self.reply
+        review.run_once(self.cfg)
+        self.assertEqual([e[2]["context"] for e in self.events], ["workbench-review"])
+        self.assertEqual(self.events[0][2]["state"], "failure")
+
+    def test_terminal_cancelled_run_and_late_success_can_be_withdrawn(self):
+        review.run_once(self.cfg)
+        record = json.loads(self.state.read_text())
+        record.update(data_attempt=True, withdraw=True)
+        review.save(self.state, record)
+        complete = False
+
+        def concurrent(repo, path, method="GET", payload=None):
+            nonlocal complete
+            result = self.reply(repo, path, method, payload)
+            if "/statuses?" in path and not complete:
+                result[0]["state"] = "pending"
+            if path == "/actions/runs/1":
+                complete = True
+                result["conclusion"] = "cancelled"
+            return result
+
+        self.api.side_effect = concurrent
+        self.events.clear()
+        review.run_once(self.cfg)
+        self.assertEqual(self.events[0][2]["context"], "workbench-review")
+        self.assertEqual(self.events[0][2]["state"], "failure")
+        self.assertFalse(
+            review.run_result(
+                REPO,
+                "https://github.com/owner/workbench/actions/runs/1",
+                "review",
+                "workflow_dispatch",
+                BASE,
+                HEAD,
+                BASE,
+                12,
+            )
+        )
 
     def test_core_requires_two_reviews_and_no_merge(self):
         self.diff.return_value = (None, "new core module", "doc")
@@ -139,10 +209,11 @@ class LocalReviewTests(unittest.TestCase):
         self.api.side_effect = duplicate
         review.run_once(self.cfg)
         review.run_once(self.cfg)
-        self.codex.assert_called_once()
+        self.assertEqual(self.codex.call_count, 2)
         self.assertEqual(self.events[0][2]["inputs"]["pr"], "12")
         self.assertEqual(
-            [e[1] for e in self.events], ["/actions/workflows/review.yml/dispatches", "/pulls/12/merge"]
+            [e[1] for e in self.events],
+            ["/actions/workflows/review.yml/dispatches", f"/statuses/{HEAD}", "/pulls/12/merge"],
         )
 
     def test_old_green_ci_does_not_override_failed_rerun_with_lower_id(self):
@@ -195,7 +266,7 @@ class LocalReviewTests(unittest.TestCase):
         self.codex.assert_not_called()
         self.assertFalse(self.events)
         review.run_once(self.cfg)
-        self.codex.assert_called_once()
+        self.assertEqual(self.codex.call_count, 2)
         self.assertEqual([e[0] for e in self.events], ["POST"])
 
     def test_same_sha_on_other_pr_cannot_merge(self):
@@ -210,7 +281,36 @@ class LocalReviewTests(unittest.TestCase):
         review.run_once(self.cfg)
         self.assertEqual([e[0] for e in self.events], ["POST"])
 
-    def test_no_retry_after_timeout(self):
+    def test_recover_only_the_unfinished_opinion_with_bounded_attempts(self):
+        rejected = dict(PASS, decision="changes", findings=["required"])
+        self.codex.side_effect = [rejected, TimeoutError(), TimeoutError(), PASS]
+        with patch.object(review.time, "time") as now:
+            for tick in (1000, 1601):
+                now.return_value = tick
+                with self.assertRaises(TimeoutError):
+                    review.run_once(self.cfg)
+            now.return_value = 2300
+            review.run_once(self.cfg)
+            now.return_value = 3000
+            review.run_once(self.cfg)
+        self.assertEqual(self.codex.call_count, 4)
+        self.assertEqual(len(self.events), 1)
+        self.assertEqual(json.loads(self.events[0][2]["inputs"]["primary"]), rejected)
+        self.assertEqual(json.loads(self.state.read_text())["stage"], "dispatched")
+
+    def test_timeout_cap_is_durable(self):
+        self.codex.side_effect = TimeoutError()
+        with patch.object(review.time, "time") as now:
+            for tick in (1000, 1601, 2202):
+                now.return_value = tick
+                with self.assertRaises(TimeoutError):
+                    review.run_once(self.cfg)
+            now.return_value = 4000
+            review.run_once(self.cfg)
+        self.assertEqual(self.codex.call_count, 3)
+        self.assertFalse(self.events)
+
+    def test_no_immediate_retry_after_timeout(self):
         self.codex.side_effect = TimeoutError()
         with self.assertRaises(TimeoutError):
             review.run_once(self.cfg)
