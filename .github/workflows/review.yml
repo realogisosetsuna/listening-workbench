@@ -22,6 +22,11 @@ on:
         type: choice
         required: true
         options: [local, codex]
+      data_check:
+        description: Study PRs always require local data checks. Select required to reject non-study changes.
+        type: choice
+        options: [auto, required]
+        default: auto
       primary:
         description: Primary JSON report in local mode
         type: string

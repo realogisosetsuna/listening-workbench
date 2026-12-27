@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 from urllib.request import Request, urlopen
 
@@ -48,7 +49,7 @@ def check_pr(pr, repo, base, head):
 
 
 def single_project(raw):
-    """Parse git diff --raw -z --no-renames. Unknown scopes need two reviewers."""
+    """Parse git diff --raw -z --no-renames for the isolated project rule."""
     fields = raw.split(b"\0")
     need(
         fields[-1] == b"" and len(fields) >= 3 and len(fields) % 2 == 1,
@@ -62,10 +63,6 @@ def single_project(raw):
             return None
         projects.add(match.group(1))
     return projects.pop().decode("ascii") if len(projects) == 1 else None
-
-
-def review_count(raw):
-    return 1 if single_project(raw) is not None else 2
 
 
 def report(text, base, head):
@@ -126,7 +123,7 @@ def patch(number, base, head):
 
 def review_input(number, base, head, lens, project, diff, contract):
     rules = Path(__file__).with_name("reviewer.md").read_text(encoding="utf-8")
-    rounds = 1 if project else 2
+    rounds = 2
     return "\n".join(
         [
             rules,
@@ -183,9 +180,36 @@ def mode_for(event_name, event, actor, owner, enabled):
     return mode
 
 
-def publish(number, base, head, rounds, texts):
+DAY = 86400
+
+
+def data_result(number, base, head, mode, until):
+    return f"PR-{number} {base}..{head} {mode} until {until}"
+
+
+def valid_data(rows, owner, number, base, head, expected=None):
+    # Status contexts are shared across PRs on the same commit. Never fall
+    # back to an older success. A copied status cannot extend its deadline.
+    row = next((s for s in rows if s["context"] == "workbench-data"), None)
+    if not row or row["state"] != "success" or row["creator"]["login"] != owner:
+        return False
+    message = row.get("description") or ""
+    match = re.search(r" (legacy|frozen) until ([0-9]{10})$", message)
+    return bool(
+        match
+        and 0 < int(match[2]) - time.time() <= DAY
+        and message == data_result(number, base, head, match[1], match[2])
+        and (expected is None or expected == message)
+    )
+
+
+def waiting(base):
+    return f"2 reviews passed, waiting for private data against {base[:12]}"
+
+
+def publish(number, base, head, rounds, texts, private=False):
     """Only explicitly successful, matching reports can produce a green status."""
-    need(rounds in (1, 2), "Invalid review count")
+    need(rounds == 2, "Invalid review count")
     try:
         reports = [report(value, base, head) for value in texts]
         need(len(reports) >= rounds, "Missing independent review")
@@ -200,6 +224,11 @@ def publish(number, base, head, rounds, texts):
         status(head, "error", "Review missing, invalid or stale")
         raise
     check_pr(api(f"/pulls/{number}"), os.environ["GITHUB_REPOSITORY"], base, head)
+    if approved and private:
+        rows = api(f"/commits/{head}/statuses?per_page=100")
+        if not valid_data(rows, os.environ["GITHUB_REPOSITORY_OWNER"], number, base, head):
+            status(head, "pending", waiting(base))
+            return
     status(
         head,
         "success" if approved else "failure",
@@ -221,7 +250,12 @@ def actions(command):
     number, base, head = args["pr"], args["base"], args["head"]
     validate_refs(number, base, head)
     need(env["GITHUB_SHA"] == base, "Review policy must match current base")
-    check_pr(api(f"/pulls/{number}"), repo, base, head)
+    pr = api(f"/pulls/{number}")
+    check_pr(pr, repo, base, head)
+    external = pr["user"]["login"] != owner
+    required = args.get("data_check") == "required"
+    need(args.get("data_check") in (None, "", "auto", "required"), "Invalid data policy")
+    need(not (external or required) or mode == "local", "External studies require node-side review")
     if command == "finish":
         rounds = int(env["ROUNDS"])
         need(mode == "codex", "Not a hosted review")
@@ -232,12 +266,21 @@ def actions(command):
         return
     status(head, "pending", "Validating the exact base and head revisions")
     project, _ = patch(number, base, head)
-    rounds = 1 if project else 2
+    # An unclassified patch may include a study plus unrelated files, a
+    # deletion or multiple studies. Never drop a data check on that path.
+    if not project and (
+        required or git("diff", "--no-renames", "--name-only", "-z", base, head, "--", "evaluations")
+    ):
+        status(head, "failure", "Submit one evaluation separately for private data review")
+        raise ValueError("Data approval requires an isolated evaluation")
+    private = project is not None
+    need(not private or mode == "local", "Studies require node-side data approval")
+    rounds = 2
     if mode == "local":
         texts = [args["primary"]]
         if args.get("secondary"):
             texts.append(args["secondary"])
-        publish(number, base, head, rounds, texts)
+        publish(number, base, head, rounds, texts, private=private)
         return
     with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
         out.write(f"pr={number}\nbase={base}\nhead={head}\nrounds={rounds}\n")

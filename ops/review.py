@@ -21,6 +21,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from audit import gate  # noqa: E402
+from ops import fork_ci
 
 
 def configuration(path):
@@ -149,44 +150,85 @@ def codex(prompt, base, head):
 
 def save(path, record):
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    with tmp.open("w", encoding="utf-8") as stream:
+        os.fchmod(stream.fileno(), 0o600)
+        json.dump(record, stream, ensure_ascii=False, indent=2)
+        stream.write("\n")
+        stream.flush()
+        os.fsync(stream.fileno())
     tmp.replace(path)
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
 
 
 def allowed(grants, project):
     return grants == ["*"] or (project is not None and project in grants)
 
 
-def review(cfg, pr, path):
+def data_mode(cfg, pr, project):
+    gate.need("publish" not in cfg, "This reviewer accepts only existing code-only grants")
+    return "legacy" if project else None
+
+
+def attestation(record):
+    return gate.data_result(
+        record["pr"], record["base"], record["head"], record["data_mode"], int(record["created"] + gate.DAY)
+    )
+
+
+def review(cfg, pr, path, *, resume=None):
     number, base, head = pr["number"], pr["base"]["sha"], pr["head"]["sha"]
     uid = str(pr["user"]["id"])
     repo = cfg["repo"]
     record = dict(
         repo=repo, pr=number, base=base, head=head, uid=uid, stage="started", reports=[], created=time.time()
     )
-    # Claim before any model request. A crash or timeout cannot create a paid retry loop.
+    if resume:
+        for key in ("repo", "pr", "base", "head", "uid"):
+            gate.need(resume[key] == record[key], "Review identity changed")
+        record = resume
+        record.pop("error", None)
+    # Reserve a bounded attempt before fetching or invoking a model. Preserve
+    # any completed opinion, including a rejection, across a transient outage.
+    record.update(stage="started", attempts=record.get("attempts", 0) + 1, last_attempt=time.time())
     save(path, record)
     try:
         current(repo, pr)
         project, diff, contract = read_patch(repo, number, base, head)
+        gate.need(record.get("project", project) == project, "Scope changed")
         record["project"] = project
         if not allowed(cfg["authors"][uid], project):
             record["stage"] = "outside-grant"
             return
-        lenses = ("primary",) if project else ("primary", "secondary")
+        mode = data_mode(cfg, pr, project)
+        gate.need(record.get("data_mode", mode) == mode, "Grant changed")
+        record["data_mode"] = mode
+        lenses = ("primary", "secondary")
         inputs = {"pr": str(number), "base": base, "head": head, "mode": "local"}
-        for lens in lenses:
-            prompt = gate.review_input(number, base, head, lens, project, diff, contract)
-            report = codex(prompt, base, head)
-            record["reports"].append(report)
+        if record["data_mode"]:
+            inputs["data_check"] = "required"
+        for i, lens in enumerate(lenses):
+            if i < len(record["reports"]):
+                report = gate.report(json.dumps(record["reports"][i]), base, head)
+            else:
+                prompt = gate.review_input(number, base, head, lens, project, diff, contract)
+                report = codex(prompt, base, head)
+                record["reports"].append(report)
             inputs[lens] = json.dumps(report, ensure_ascii=False)
             save(path, record)
         current(repo, pr)
-        api(repo, "/actions/workflows/review.yml/dispatches", "POST", {"ref": "main", "inputs": inputs})
         approved = all(r["decision"] == "pass" for r in record["reports"])
+        if approved and record["data_mode"] == "legacy" and not cfg["auto_merge"]:
+            # A manual merge still needs evidence of the existing code-only grant.
+            data_status(repo, path, record, "success", attestation(record))
+        api(repo, "/actions/workflows/review.yml/dispatches", "POST", {"ref": "main", "inputs": inputs})
         record["stage"] = "pending-checks" if approved and project and cfg["auto_merge"] else "dispatched"
     except Exception as exc:
-        record.update(stage="error", error=type(exc).__name__)
+        transient = isinstance(exc, (subprocess.SubprocessError, OSError))
+        record.update(stage="error", error=type(exc).__name__, retry=transient)
         raise
     finally:
         save(path, record)
@@ -219,9 +261,12 @@ def run_result(repo, url, name, event, base, head, sha, number):
     return identity[2] == base and run["status"] == "completed" and run["conclusion"] == "success"
 
 
-def verified(repo, pr):
+def verified(repo, pr, *, reviews=2, retry_data=False, intake_only=False, proof=None):
     """Recheck the two required signals independent of a PR-supplied workflow."""
-    if pr["mergeable"] is not True or pr["mergeable_state"] != "clean":
+    states = ("clean", "unstable") if retry_data else ("clean",)
+    if intake_only:
+        states = (*states, "blocked")
+    if pr["mergeable"] is not True or pr["mergeable_state"] not in states:
         return False
     base, head = pr["base"]["sha"], pr["head"]["sha"]
     protection = api(repo, "/branches/main/protection")
@@ -233,12 +278,29 @@ def verified(repo, pr):
     ):
         return False
     statuses = api(repo, f"/commits/{head}/statuses?per_page=100")
+    if (
+        not intake_only
+        and reviews == 2
+        and not gate.valid_data(statuses, repo.split("/")[0], pr["number"], base, head, proof)
+    ):
+        return False
     review = next((s for s in statuses if s["context"] == gate.STATUS), None)
     if not (
         review
-        and review["state"] == "success"
         and review["creator"]["login"] == "github-actions[bot]"
-        and review["description"] == f"1 review(s) passed against {base[:12]}"
+        and (
+            (
+                review["state"] == "success"
+                and review["description"] == f"{reviews} review(s) passed against {base[:12]}"
+                and pr["mergeable_state"] != "blocked"
+            )
+            or (
+                intake_only
+                and reviews == 2
+                and review["state"] == "pending"
+                and review["description"] == gate.waiting(base)
+            )
+        )
         and run_result(
             repo, review["target_url"], "review", "workflow_dispatch", base, head, base, pr["number"]
         )
@@ -265,52 +327,256 @@ def verified(repo, pr):
     return matched
 
 
+def data_status(repo, path, record, state, message):
+    if record.get("data_status") != message:
+        # GitHub may accept a transition even when its response is lost.
+        # Invalidate the previous status before sending, so a recovery can
+        # re-publish it instead of incorrectly suppressing it as a duplicate.
+        record.pop("data_status", None)
+        record["data_attempt"] = True
+        save(path, record)
+        api(
+            repo,
+            f"/statuses/{record['head']}",
+            "POST",
+            {
+                "context": "workbench-data",
+                "state": state,
+                "description": message,
+            },
+        )
+        record["data_status"] = message
+        save(path, record)
+
+
+def approved(reports, count, base, head):
+    try:
+        return (
+            isinstance(reports, list)
+            and len(reports) == count
+            and all(gate.report(json.dumps(item), base, head)["decision"] == "pass" for item in reports)
+        )
+    except (ValueError, TypeError):
+        return False
+
+
+def expired(path, record, revoked=False):
+    """Revoke remote signals on polling. GitHub commit statuses have no local TTL.
+    An offline node cannot prevent a manual GitHub merge. Only a confirmed
+    in-window automatic squash can supply the trusted local release receipt.
+    """
+    now = time.time()
+    if not revoked and record["created"] <= now < int(record["created"] + gate.DAY):
+        return False
+    # Never revoke another PR's attestation on a shared head.
+    if record.get("data_attempt"):
+        repo = record["repo"]
+        rows = api(repo, f"/commits/{record['head']}/statuses?per_page=100")
+        message = "Private approval expired or withdrawn. Refresh the PR."
+        # Check both contexts independently. A data failure or another PR's
+        # data attestation does not clear a stale required review.
+        signal = next((s for s in rows if s["context"] == gate.STATUS), None)
+        if (
+            signal
+            and signal["state"] == "success"
+            and signal["creator"]["login"] == "github-actions[bot]"
+            and run_result(
+                repo,
+                signal["target_url"],
+                "review",
+                "workflow_dispatch",
+                record["base"],
+                record["head"],
+                record["base"],
+                record["pr"],
+            )
+        ):
+            # Revoke the required review first. A failed API call leaves the
+            # record retryable until both statuses have been withdrawn.
+            api(
+                repo,
+                f"/statuses/{record['head']}",
+                "POST",
+                dict(context=gate.STATUS, state="failure", description=message),
+            )
+        latest = next((s for s in rows if s["context"] == "workbench-data"), None)
+        if (
+            latest
+            and latest["description"] == attestation(record)
+            and latest["state"] == "success"
+            and latest["creator"]["login"] == repo.split("/")[0]
+        ):
+            data_status(repo, path, record, "failure", message)
+    record["stage"] = "expired"
+    save(path, record)
+    return True
+
+
+def awaiting_merge(record):
+    return record["stage"] == "pending-checks"
+
+
 def try_merge(cfg, pr, path, record):
     repo = cfg["repo"]
     number, base, head = pr["number"], pr["base"]["sha"], pr["head"]["sha"]
     uid = str(pr["user"]["id"])
+    mode = data_mode(cfg, pr, record.get("project"))
+    reviews = 2
+    proof = None
     if not (
         cfg["auto_merge"] is True
-        and record["stage"] == "pending-checks"
+        and awaiting_merge(record)
         and record.get("project")
+        and record.get("data_mode") == mode
         and (record["repo"], record["pr"], record["base"], record["head"], record["uid"])
         == (repo, number, base, head, uid)
         and allowed(cfg["authors"].get(uid, []), record["project"])
-        and len(record["reports"]) == 1
-        and gate.report(json.dumps(record["reports"][0]), base, head)["decision"] == "pass"
+        and approved(record.get("reports"), reviews, base, head)
     ):
         return
-    if time.time() - record["created"] > 86400:
-        record["stage"] = "expired"
-        save(path, record)
+    if expired(path, record):
         return
-    if not verified(repo, current(repo, pr)):
+    fresh = current(repo, pr)
+    if mode:
+        if rid := fork_ci.approve(cfg, fresh, record, api):
+            record["fork_ci"] = rid
+            save(path, record)
+            return
+        # A pending/failed optional data status may itself make a PR unstable.
+        # Allow that only to retry intake, never to authorize a merge.
+        if not verified(
+            repo, fresh, reviews=reviews, retry_data=bool(record.get("data_attempt")), intake_only=True
+        ):
+            return
+        # Explicit legacy grants attest to a code-only change. They never
+        # authorize reading or installing an external data package.
+        if expired(path, record):
+            return
+        proof = attestation(record)
+
+        def statuses():
+            return api(repo, f"/commits/{head}/statuses?per_page=100")
+
+        def confirmed(rows):
+            return gate.valid_data(rows, repo.split("/")[0], number, base, head, proof)
+
+        refresh = record.get("data_status") == proof and not confirmed(statuses())
+        if refresh:
+            record.pop("data_status")
+        data_status(repo, path, record, "success", proof)
+        fresh = current(repo, pr)
+        rows = statuses()
+        if not confirmed(rows):
+            return
+        signal = next((s for s in rows if s["context"] == gate.STATUS), {})
+        if refresh or (signal.get("state") == "pending" and signal.get("description") == gate.waiting(base)):
+            # The required Actions check remains pending until the owner data
+            # status is visible. Reuse the same independent reports, no model retry.
+            if time.time() - record.get("redispatched", 0) >= 300:
+                inputs = dict(
+                    pr=str(number),
+                    base=base,
+                    head=head,
+                    mode="local",
+                    data_check="required",
+                    primary=json.dumps(record["reports"][0]),
+                    secondary=json.dumps(record["reports"][1]),
+                )
+                api(
+                    repo,
+                    "/actions/workflows/review.yml/dispatches",
+                    "POST",
+                    {"ref": "main", "inputs": inputs},
+                )
+                record["redispatched"] = time.time()
+                save(path, record)
+            return
+    elif "publication" in record:
         return
-    current(repo, pr)
+    if not verified(repo, fresh, reviews=reviews, proof=proof):
+        return
+    latest = current(repo, pr)
+    if latest["mergeable_state"] != "clean" or latest["mergeable"] is not True:
+        return
+    if data_mode(cfg, latest, record["project"]) != mode:
+        return
+    if mode:
+        rows = statuses()
+        if not confirmed(rows) or next((s for s in rows if s["context"] == gate.STATUS), None) != signal:
+            return
+    # A large private data set can take minutes to copy and validate.
+    if expired(path, record):
+        return
     # Require a protected, up-to-date base. GitHub also checks head at merge time.
-    record["stage"] = "merge-requested"
+    payload = {"sha": head, "merge_method": "squash"}
+    record["stage"] = "merge-in-flight"
+    record.setdefault("merge_started", time.time())
     save(path, record)
-    result = api(repo, f"/pulls/{number}/merge", "PUT", {"sha": head, "merge_method": "squash"})
-    record["stage"] = "merged" if result.get("merged") is True else "merge-refused"
+    if expired(path, record):
+        return
+    result = api(repo, f"/pulls/{number}/merge", "PUT", payload)
+    confirmed_at = time.time()
+    if (
+        result.get("merged") is True
+        and gate.SHA.fullmatch(result.get("sha") or "")
+        and record["created"] <= record["merge_started"] <= confirmed_at < int(record["created"] + gate.DAY)
+    ):
+        record.update(stage="merged", merge_confirmed=confirmed_at, merge_sha=result["sha"])
+    else:
+        record["stage"] = "merge-refused"
     save(path, record)
+
+
+def retryable(record):
+    # Only this version's unfinished claims qualify. Never reopen a final
+    # decision, a manual hold, or a submission that has reached a status.
+    now = time.time()
+    return (
+        "last_attempt" in record
+        and record.get("attempts", 3) < 3
+        and record["created"] <= now < int(record["created"] + gate.DAY)
+        and now >= record["last_attempt"] + 300
+        and not record.get("data_attempt")
+        and (record["stage"] == "started" or (record["stage"] == "error" and record.get("retry")))
+    )
 
 
 def run_once(cfg):
     repo = cfg["repo"]
     pending = []
+    first = None
     for pr in open_pulls(repo):
-        if pr["draft"] or not cfg["authors"].get(str(pr["user"]["id"])):
-            continue
         number, base, head = pr["number"], pr["base"]["sha"], pr["head"]["sha"]
         gate.validate_refs(number, base, head)
-        gate.check_pr(pr, repo, base, head)
         path = cfg["state"] / f"{number}-{base}-{head}.json"
-        if not path.exists():
-            review(cfg, pr, path)
-            return
-        record = json.loads(path.read_text(encoding="utf-8"))
-        if cfg["auto_merge"] and record["stage"] == "pending-checks":
+        record = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+        uid = str(pr["user"]["id"])
+        grants = cfg["authors"].get(uid, [])
+        # Also sweep manual or paused approvals and removed collaborators.
+        # A newly discovered PR must not starve previously issued approvals.
+        if record and record.get("data_attempt") and record["stage"] not in ("expired", "merged"):
+            project = record["project"]
+            revoked = record.get("withdraw") or (
+                uid != record["uid"]
+                or not allowed(grants, project)
+                or record["data_mode"] != data_mode(cfg, pr, project)
+            )
+            try:
+                if expired(path, record, revoked):
+                    continue
+            except (OSError, ValueError, subprocess.SubprocessError):
+                # Retry withdrawal next poll without blocking other PRs.
+                print(f"PR-{number}: could not withdraw stale approval", file=sys.stderr)
+                continue
+        if pr["draft"] or not grants:
+            continue
+        gate.check_pr(pr, repo, base, head)
+        if not record or retryable(record):
+            first = first or (pr, path, record)
+        elif cfg["auto_merge"] and awaiting_merge(record):
             pending.append((path.stat().st_mtime, pr, path, record))
+    if first:
+        return review(cfg, *first[:2], resume=first[2])
     if pending:
         _, pr, path, record = min(pending, key=lambda s: s[0])
         path.touch()
@@ -331,7 +597,9 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
-        run_once(cfg)
+        active = configuration(args.config)
+        gate.need(active["state"] == cfg["state"], "Review directory changed while taking lock")
+        run_once(active)
 
 
 if __name__ == "__main__":
