@@ -18,6 +18,8 @@ import stat
 import struct
 import tempfile
 import wave
+import subprocess
+import sys
 
 LIMIT = 64 << 20
 FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
@@ -348,3 +350,75 @@ def freeze(*, inbox, owner_uid, project, pr, head, destination, max_bytes):
         if committed:
             raise UnconfirmedCopy("Unconfirmed private copy. Verify offline before retry.") from None
         raise IntakeError("Unreadable or malformed private application") from None
+
+
+def validate(trusted, pages, slug, spec, count):
+    # Only the site's trusted loader is on the isolated import path. The
+    # candidate data and public task are read as files, never imported.
+    script = """
+import json, sys, resource
+from pathlib import Path
+resource.setrlimit(resource.RLIMIT_AS, (1536 << 20, 1536 << 20))
+resource.setrlimit(resource.RLIMIT_CPU, (120, 120))
+sys.path.insert(0, sys.argv[1])
+from core.private_steps import load_submission
+p = load_submission(Path(sys.argv[2]), sys.argv[3], json.load(sys.stdin))
+if len(p['items']) != int(sys.argv[4]):
+    sys.exit(2)
+print(p['fingerprint'])
+"""
+    result = subprocess.run(
+        [sys.executable, "-IB", "-c", script, trusted, pages, slug, str(count)],
+        input=json.dumps(spec),
+        capture_output=True,
+        text=True,
+        timeout=240,
+        env={},
+    )
+    require(result.returncode == 0 and re.fullmatch("[0-9a-f]{64}", result.stdout.strip()))
+    return result.stdout.strip()
+
+
+def stage_submission(cfg, rule, project, pr, head, trusted, previous, make_spec):
+    """Produce a private, unbound copy only. No approval, deployment, or Git writes.
+
+    Inputs except the inbox contents must come from the installed operator,
+    with the caller holding its author and deploy locks. The private staging
+    lock additionally serializes space checks across the entire write.
+    """
+    from ops.retention import staging, finish_copy
+
+    require(cfg["publish"]["projects"][project] == rule and rule["enabled"] is True)
+    with staging(cfg, rule["max_bytes"]) as (path, verify_lock):
+        data = freeze(
+            inbox=rule["inbox"],
+            owner_uid=rule["owner_uid"],
+            project=project,
+            pr=pr,
+            head=head,
+            destination=path / "data",
+            max_bytes=rule["max_bytes"],
+        )
+        require(data.get("replace_version") == previous)
+        # Only the private material uses the staging quota. The shallow Git
+        # checkout lives in a separate disposable directory.
+        with tempfile.TemporaryDirectory(prefix="wb-public-") as checkout:
+            pages = Path(checkout)
+            spec, tree = make_spec(pages, data)
+            require(spec["root"] == data["root"] and spec["version"] == data["version"])
+            require(re.fullmatch("[a-f0-9]{40}", tree))
+            require(re.fullmatch(str(pr) + r"-[0-9a-f]{40}-" + head + r"[.]json", spec.get("receipt", "")))
+            for key in ("codes", "roles", "listener_visible"):
+                require(key in rule and spec.get(key) == rule[key])
+            fingerprint = validate(trusted, pages, project, spec, data["count"])
+        destination = finish_copy(path, verify_lock)
+        spec.update(root=str(destination), expected_fingerprint=fingerprint)
+        return dict(
+            tree=tree,
+            spec=spec,
+            rule=rule,
+            count=data["count"],
+            digest=data["digest"],
+            fingerprint=fingerprint,
+            replace_version=previous,
+        )

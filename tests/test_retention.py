@@ -1,6 +1,6 @@
 """Temporary private packs only, with synthetic records and snapshots."""
 
-import fcntl
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -19,6 +19,17 @@ class RetentionTests(unittest.TestCase):
         self.state, self.snap, self.vault = [self.base / p for p in ("review-state", "bindings", "vault")]
         for path in self.state, self.snap, self.vault:
             path.mkdir(mode=0o700)
+        for i, name in enumerate(("current", "previous"), 1):
+            release = self.base / "releases" / f"{i:040x}"
+            release.mkdir(parents=True)
+            (self.base / name).symlink_to(release)
+            (self.snap / (release.name + ".json")).write_text("{}")
+        self.projects = self.base / "runtime/projects.json"
+        self.projects.parent.mkdir(mode=0o700)
+        self.projects.write_text("{}")
+        (self.base / "deploy.json").write_text(
+            json.dumps(dict(state=str(self.base), runtime=str(self.projects.parent)))
+        )
         self.cfg = dict(state=self.state, publish=dict(vault=str(self.vault)))
         self.now = time.time()
 
@@ -33,7 +44,168 @@ class RetentionTests(unittest.TestCase):
         (p / "manifest.jsonl").write_bytes(b"{}")
         (p / "audio").mkdir(mode=0o700)
         (p / "audio/q.wav").write_bytes(b"12345678")
+        r.claim(p)
         return self.age(p, days)
+
+    def record(self, n, pack, stage, days=4):
+        f = self.state / f"{n}-{'a' * 40}-{'b' * 40}.json"
+        record = dict(stage=stage, publication={"spec": {"root": str(pack)}})
+        if stage == "pending-checks":
+            record["created"] = self.now - days * r.DAY
+        f.write_text(json.dumps(record))
+        return self.age(f, days)
+
+    def submit(self):
+        with r.staging(self.cfg, 10) as (path, verify):
+            self.assertTrue(r.owned(path))
+            data = path / "data"
+            data.mkdir()
+            (data / "manifest.jsonl").write_bytes(b"{}")
+            (data / "q.wav").write_bytes(b"12345678")
+            self.assertFalse(r.owned(data))
+            before = data.stat()
+            pack = r.finish_copy(path, verify)
+            self.assertTrue(os.path.samestat(before, pack.stat()) and r.owned(pack))
+        self.assertFalse(path.exists())
+        return pack
+
+    def test_admission_lock_covers_copy_and_promotion(self):
+        with patch.object(r, "LIMIT", 15), ThreadPoolExecutor(1) as pool:
+            original = r.check_capacity
+
+            def during_admission(*args):
+                original(*args)
+                with self.assertRaises(BlockingIOError):
+                    pool.submit(self.submit).result(timeout=5)
+
+            with patch.object(r, "check_capacity", side_effect=during_admission):
+                pack = self.submit()
+            with self.assertRaises(ValueError):
+                self.submit()
+            self.assertEqual(list(self.vault.iterdir()), [pack])
+            self.age(pack, 2)
+            with self.assertRaises(ValueError):
+                r.check_capacity(self.cfg, 10)
+            self.assertTrue(pack.exists())
+
+    def test_replaced_storage_lock_blocks_finalization(self):
+        with r.staging(self.cfg, 2) as (folder, verify):
+            (folder / "data").mkdir()
+            (folder / "data/manifest.jsonl").write_bytes(b"{}")
+            (self.state.parent / "staging.lock").unlink()
+            with r.locked(self.state.parent / "staging.lock"), self.assertRaises(ValueError):
+                r.finish_copy(folder, verify)
+        self.assertFalse(list(self.vault.iterdir()))
+
+    def test_no_extraneous_pages_beside_the_copy(self):
+        with r.staging(self.cfg, 2) as (folder, verify):
+            (folder / "data").mkdir()
+            (folder / "data/manifest.jsonl").write_bytes(b"{}")
+            (folder / "pages").write_bytes(b"oversize")
+            with self.assertRaises(ValueError):
+                r.finish_copy(folder, verify)
+        self.assertFalse(folder.exists())
+
+    def test_promotion_rejects_oversize_or_already_marked_data(self):
+        for extra in (False, True):
+            with r.staging(self.cfg, 1) as (path, verify):
+                child = path / "data"
+                child.mkdir()
+                (child / "manifest.jsonl").write_bytes(b"{}" if extra else b"0")
+                if not extra:
+                    r.claim(child)
+                with self.assertRaises(ValueError):
+                    r.finish_copy(path, verify)
+            self.assertEqual(list(self.vault.iterdir()), [])
+
+    def test_interrupted_rename_is_recognized_before_any_later_write(self):
+        rename = r.exclusive_move
+
+        def crash(source, destination):
+            rename(source, destination)
+            raise SystemExit
+
+        with patch.object(r, "exclusive_move", crash), self.assertRaises(SystemExit):
+            self.submit()
+        (pack,) = self.vault.iterdir()
+        self.assertTrue(r.owned(pack))
+        foreign = self.pack(1)
+        os.removexattr(foreign, r.MARK)
+        with self.assertRaises(ValueError):
+            r.check_capacity(self.cfg, r.LIMIT)
+        self.assertTrue(pack.exists() and foreign.exists())
+
+    def test_no_orphan_or_temporary_discount(self):
+        path = self.pack(1)
+        self.record(1, path, "expired", days=99)
+        with self.assertRaises(ValueError):
+            r.check_capacity(self.cfg, r.LIMIT)
+        file = self.snap / f"{2:040x}.json"
+        file.write_text(json.dumps({"old": {"root": str(path)}}))
+        with self.assertRaises(ValueError):
+            r.check_capacity(self.cfg, r.LIMIT)
+        temp = path.rename(self.vault / ("wbtemp-" + "1" * 32))
+        file.write_text(json.dumps({"old": {"root": str(temp)}}))
+        with self.assertRaises(ValueError):
+            r.check_capacity(self.cfg, r.LIMIT)
+        self.assertTrue(temp.exists())
+
+    def test_only_confirmed_visible_projects_receive_credit(self):
+        sha = (self.base / "current").resolve().name
+        file = self.snap / (sha + ".json")
+        snapshot = {
+            key: dict(root=str(self.pack(n)), receipt="proof", version="v1", expected_fingerprint="f" * 64)
+            for n, key in enumerate(("active", "hidden"))
+        }
+        file.write_text(json.dumps(snapshot))
+        with self.assertRaises(ValueError):
+            r.check_capacity(self.cfg, r.LIMIT - 10)
+        r.mark_activated(self.base, sha, {"active": snapshot["active"]})
+        r.check_capacity(self.cfg, r.LIMIT - 10)
+        with self.assertRaises(ValueError):
+            r.check_capacity(self.cfg, r.LIMIT)
+        # Neither replacing a confirmed binding nor reusing a receipt for
+        # another SHA should allow a second pack to escape the quota.
+        file.write_text(json.dumps({"active": snapshot["hidden"]}))
+        with self.assertRaises(ValueError):
+            r.check_capacity(self.cfg, r.LIMIT - 10)
+        file.write_text(json.dumps(snapshot))
+        r.mark_activated(self.base, sha, {"hidden": snapshot["hidden"]})
+        r.check_capacity(self.cfg, r.LIMIT)
+        (self.base / "activated" / file.name).rename(self.base / "activated" / f"{2:040x}.json")
+        with self.assertRaises(ValueError):
+            r.check_capacity(self.cfg, r.LIMIT)
+
+    def test_no_unverified_snapshot_can_exempt_a_pack(self):
+        path = self.pack(1)
+        (self.snap / "old.json").write_text(json.dumps({"old": {"root": str(path)}}))
+        with self.assertRaises(ValueError):
+            r.check_capacity(self.cfg, r.LIMIT)
+        self.assertTrue(path.exists())
+
+    def test_no_ancestor_can_reach_staged_audio_through_its_manifest(self):
+        pack = self.pack(49)
+        relative = str((pack / "audio/q.wav").relative_to(self.base))
+        (self.base / "manifest.jsonl").write_text(json.dumps({"tracks": [{"path": relative}]}))
+        for file in (self.projects, *self.snap.glob("*.json")):
+            for root in (self.vault, self.base):
+                file.write_text(json.dumps({"manual": {"root": str(root)}}))
+                with self.assertRaises(ValueError):
+                    r.check_capacity(self.cfg, 1)
+                file.write_text("{}")
+        self.assertTrue((self.base / relative).is_file())
+
+    def test_operator_lock_remains_exclusive_and_refuses_aliases(self):
+        lockfile = self.base / "deploy.lock"
+        with r.locked(lockfile) as fd:
+            self.assertTrue(os.path.samestat(os.fstat(fd), lockfile.lstat()))
+            with self.assertRaises(BlockingIOError), r.locked(lockfile):
+                self.fail("unexpected lock")
+        lockfile.unlink()
+        lockfile.symlink_to(self.base / "absent")
+        with self.assertRaises(OSError), r.locked(lockfile):
+            self.fail("lock opened through alias")
+        self.assertFalse((self.base / "absent").exists())
 
     def test_readonly_sizes_and_records(self):
         pack = self.pack(1)

@@ -97,6 +97,20 @@ class ProjectsTests(unittest.TestCase):
         c.environ_base["HTTP_X_WORKBENCH_SESSION"] = res.json["client_session_token"]
         return c
 
+    def test_bound_credential_cannot_change_roles(self):
+        self.binding["roles"] = {name: name for name in self.roles[:3]}
+        self.bind()
+        self.app = self.start()
+        self.assertEqual(self.login("developer").get(BASE + "/export").status_code, 200)
+        path = self.root / "credentials.json"
+        config = json.loads(path.read_text())
+        config["codes"][0]["role"], config["codes"][1]["role"] = "developer", "annotator"
+        config["version"] += 1
+        write_json(path, config)
+        changed = self.login("annotator")
+        self.assertEqual(changed.get("/api/projects").json["projects"], [])
+        self.assertEqual(changed.get(BASE + "/export").status_code, 404)
+
     def test_visibility_audio_scoping_and_private_ids(self):
         self.assertEqual(self.app.test_client().get(ITEM).status_code, 401)
         outside = self.login("outside")
