@@ -467,7 +467,8 @@ class ReviewIntakeTests(unittest.TestCase):
     def test_poll_holds_review_lock_with_or_without_publication(self):
         events = []
 
-        def tick(cfg):
+        def tick(cfg, review_lock):
+            self.assertTrue(os.path.samestat(os.fstat(review_lock.fileno()), (cfg["state"] / "lock").stat()))
             with (cfg["state"] / "lock").open("a") as other:
                 with self.assertRaises(BlockingIOError):
                     fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)

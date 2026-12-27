@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from audit import gate  # noqa: E402
 from ops import publishing, intake, retention
-from ops import fork_ci
+from ops import fork_ci, owner
 
 
 def configuration(path):
@@ -189,7 +189,7 @@ def attestation(record):
     )
 
 
-def review(cfg, pr, path, *, resume=None):
+def review(cfg, pr, path, *, resume=None, review_lock=None):
     number, base, head = pr["number"], pr["base"]["sha"], pr["head"]["sha"]
     uid = str(pr["user"]["id"])
     repo = cfg["repo"]
@@ -213,8 +213,14 @@ def review(cfg, pr, path, *, resume=None):
         gate.need(record.get("project", project) == project, "Scope changed")
         record["project"] = project
         if not allowed(cfg["authors"][uid], project):
-            record["stage"] = "outside-grant"
-            return
+            try:
+                if not owner.expand_family(cfg, uid, project, base, review_lock):
+                    record["stage"] = "outside-grant"
+                    return
+            except BlockingIOError:
+                record.update(stage="awaiting-release", attempts=0)
+                return
+        gate.need(allowed(cfg["authors"][uid], project), "Project grant missing")
         mode = data_mode(cfg, pr, project)
         gate.need(record.get("data_mode", mode) == mode, "Grant changed")
         record["data_mode"] = mode
@@ -740,7 +746,7 @@ def retryable(record):
     )
 
 
-def run_once(cfg):
+def run_once(cfg, review_lock=None):
     reconcile(cfg)
     repo = cfg["repo"]
     pending = []
@@ -779,15 +785,19 @@ def run_once(cfg):
         if pr["draft"] or not grants:
             continue
         gate.check_pr(pr, repo, base, head)
-        if not record or retryable(record):
+        if record and record["stage"] == "awaiting-release" and not record["reports"]:
+            pending.append((path.stat().st_mtime, pr, path, None))
+        elif not record or retryable(record):
             first = first or (pr, path, record)
         elif cfg["auto_merge"] and awaiting_merge(record):
             pending.append((path.stat().st_mtime, pr, path, record))
     if first:
-        return review(cfg, *first[:2], resume=first[2])
+        return review(cfg, *first[:2], resume=first[2], review_lock=review_lock)
     if pending:
         _, pr, path, record = min(pending, key=lambda s: s[0])
         path.touch()
+        if record is None:
+            return review(cfg, pr, path, review_lock=review_lock)
         try_merge(cfg, pr, path, record)
 
 
@@ -807,7 +817,7 @@ def main():
             return
         active = configuration(args.config)
         gate.need(active["state"] == cfg["state"], "Review directory changed while taking lock")
-        run_once(active)
+        run_once(active, lock)
 
 
 if __name__ == "__main__":
