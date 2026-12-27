@@ -22,6 +22,57 @@ class ScoringGuardTests(unittest.TestCase):
                 run.assert_not_called()
             self.assertFalse((root / "report.json").exists())
 
+    def test_key_requires_all_unique_local_questions_and_all_qc_types(self):
+        sources = (
+            [("GT", None)] * 18
+            + [("XVEC", None)] * 38
+            + [("ICL", None)] * 38
+            + [("QC_MANDARIN_GT", "mandarin_low_authenticity_trap")] * 3
+            + [
+                ("QC_WRONG_WORDS", "wrong_words_trap"),
+                ("QC_WRONG_WORDS", "late_session_wrong_words_trap"),
+                ("QC_WRONG_SPEAKER_AND_WORDS", "wrong_speaker_and_words_trap"),
+            ]
+        )
+        rows = [
+            dict(
+                question_index=n,
+                question_id=f"m1_sh_q{n:03}",
+                dialect="shanghai",
+                hidden_source=source,
+                is_qc=kind is not None,
+                qc_type=kind,
+            )
+            for n, (source, kind) in enumerate(sources, 1)
+        ]
+        key = dict(
+            schema_version="2.0",
+            evaluation_format="unified_single_clip_5dim",
+            total_questions=100,
+            dialect="shanghai",
+            answer_key=rows,
+        )
+
+        def validate():
+            return score_dialect.validate_key(key, "shanghai")
+
+        self.assertEqual(len(validate()), 100)
+        for section, changes in (
+            (key, dict(answer_key=rows[:-1])),
+            (key, dict(answer_key=rows[:-1] + [rows[0]])),
+            (key, dict(dialect="tianjin")),
+            (rows[0], dict(dialect="tianjin")),
+            (rows[0], dict(question_id="m1_tj_q001")),
+            (rows[-1], dict(is_qc=False)),
+            (rows[-1], dict(hidden_source="QC_WRONG_WORDS", qc_type="wrong_words_trap")),
+        ):
+            with (
+                self.subTest(fields=list(changes)),
+                patch.dict(section, changes),
+                self.assertRaises(ValueError),
+            ):
+                validate()
+
     def test_unified_report_requires_matching_raters_and_four_complete_tables(self):
         def counts(n):
             return {"n_matched_pairs": n}

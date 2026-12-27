@@ -26,6 +26,38 @@ def verified(path, digest):
     return data
 
 
+def validate_key(doc, region):
+    """Reject incomplete or mislabelled keys before the scorer builds its ID map."""
+    prefix = {"shanghai": "sh", "tianjin": "tj", "chuanyu": "cy"}[region]
+    require(doc["schema_version"] == "2.0" and doc["evaluation_format"] == "unified_single_clip_5dim")
+    require(doc["dialect"] == region and doc["total_questions"] == 100)
+    rows = doc["answer_key"]
+    require(isinstance(rows, list) and len(rows) == 100)
+    ids = set()
+    counts = Counter()
+    for row in rows:
+        n = row["question_index"]
+        require(row["dialect"] == region and type(n) is int and 1 <= n <= 100)
+        require(row["question_id"] == f"m1_{prefix}_q{n:03}" and row["question_id"] not in ids)
+        ids.add(row["question_id"])
+        source = row["hidden_source"]
+        require(row["is_qc"] is (source not in ("GT", "ICL", "XVEC")))
+        counts[source, row["qc_type"]] += 1
+    require(
+        counts
+        == {
+            ("GT", None): 18,
+            ("ICL", None): 38,
+            ("XVEC", None): 38,
+            ("QC_MANDARIN_GT", "mandarin_low_authenticity_trap"): 3,
+            ("QC_WRONG_WORDS", "wrong_words_trap"): 1,
+            ("QC_WRONG_WORDS", "late_session_wrong_words_trap"): 1,
+            ("QC_WRONG_SPEAKER_AND_WORDS", "wrong_speaker_and_words_trap"): 1,
+        }
+    )
+    return ids
+
+
 def validate_report(report, regions, submissions):
     """Fail closed if scoring omitted a submission, source, pair or triplet."""
     require(report["schema_version"] == "2.0" and report["evaluation_format"] == "unified_single_clip_5dim")
@@ -63,10 +95,13 @@ def score(pkg, source, report):
         keys = Path("manifests/admin_answer_key")
         (root / keys).mkdir(parents=True)
         (root / "responses").mkdir()
+        ids = {}
         for region, spec in audit["dialects"].items():
             require(region in ("shanghai", "tianjin", "chuanyu"))
             name = keys / (region + "_answer_key.json")
-            (root / name).write_bytes(verified(pkg / name, spec["answers_sha256"]))
+            key = verified(pkg / name, spec["answers_sha256"])
+            ids[region] = validate_key(json.loads(key), region)
+            (root / name).write_bytes(key)
         submissions = {}
         for name, digest in files.items():
             require(re.fullmatch(r"sub_[a-z]+_[0-9a-f]{24}\.json", name))
@@ -74,6 +109,7 @@ def score(pkg, source, report):
             doc = json.loads(data)
             require(doc["dialect"] in audit["dialects"] and doc["submission_id"] + ".json" == name)
             require(isinstance(doc["responses"], list) and len(doc["responses"]) == 100)
+            require({r["question_id"] for r in doc["responses"]} == ids[doc["dialect"]])
             submissions[doc["submission_id"]] = doc["dialect"]
             (root / "responses" / name).write_bytes(data)
         # No shared imports, user site, deployment environment or shell. Never reopen the supplied script.
