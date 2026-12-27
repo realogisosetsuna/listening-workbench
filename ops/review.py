@@ -175,7 +175,14 @@ def self_service(cfg, project):
     return project in cfg.get("publish", {}).get("projects", {})
 
 
+def family(cfg, project):
+    return owner.family_root(cfg, project) if project and cfg.get("publish", {}).get("families") else None
+
+
 def data_mode(cfg, pr, project):
+    if family(cfg, project) and not self_service(cfg, project):
+        # An earlier wildcard review must not survive a prefix reservation.
+        return "reserved"
     if self_service(cfg, project):
         return "frozen"
     if project:
@@ -212,7 +219,11 @@ def review(cfg, pr, path, *, resume=None, review_lock=None):
         project, diff, contract = read_patch(repo, number, base, head)
         gate.need(record.get("project", project) == project, "Scope changed")
         record["project"] = project
-        if not allowed(cfg["authors"][uid], project):
+        root = family(cfg, project)
+        if root and cfg["publish"]["projects"][root]["author"] != uid:
+            record["stage"] = "outside-grant"
+            return
+        if not allowed(cfg["authors"][uid], project) or (root and not self_service(cfg, project)):
             try:
                 if not owner.expand_family(cfg, uid, project, base, review_lock):
                     record["stage"] = "outside-grant"
@@ -222,6 +233,7 @@ def review(cfg, pr, path, *, resume=None, review_lock=None):
                 return
         gate.need(allowed(cfg["authors"][uid], project), "Project grant missing")
         mode = data_mode(cfg, pr, project)
+        gate.need(mode != "reserved", "Missing child grant")
         gate.need(record.get("data_mode", mode) == mode, "Grant changed")
         record["data_mode"] = mode
         if record["data_mode"] == "frozen":
@@ -608,6 +620,8 @@ def merge_locked(cfg, pr, path, record):
     number, base, head = pr["number"], pr["base"]["sha"], pr["head"]["sha"]
     uid = str(pr["user"]["id"])
     mode = data_mode(cfg, pr, record.get("project"))
+    if mode == "reserved":
+        return
     managed = mode == "frozen"
     reviews = 2
     proof = None

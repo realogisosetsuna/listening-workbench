@@ -30,6 +30,12 @@ class OwnerTest(unittest.TestCase):
         self.snapshot = self.state / "bindings" / (release.name + ".json")
         self.snapshot.parent.mkdir(mode=0o700)
         self.manual = runtime / "projects.json"
+        db = sqlite3.connect(runtime / "workbench.sqlite3")
+        try:
+            db.execute("CREATE TABLE project_versions(project TEXT)")
+            db.commit()
+        finally:
+            db.close()
         manual = {"manual": dict(root=str(root / "legacy"), codes=["a", "b"], version="v1")}
         write(self.snapshot, manual)
         write(self.manual, manual)
@@ -73,6 +79,32 @@ class OwnerTest(unittest.TestCase):
         with owner.locked(self.state):
             owner.manage(self.state, argparse.Namespace(command=command, **kwargs))
         return owner.load(self.config)
+
+    def test_interrupted_switch_blocks_initial_role_pin(self):
+        old = self.state / "releases" / ("b" * 40)
+        old.mkdir()
+        write(self.snapshot.with_name(old.name + ".json"), owner.load(self.manual))
+        pending = self.state / "switch-from"
+        pending.symlink_to(old)
+        files = [self.config, self.state / "deploy.json"]
+        before = [p.read_bytes() for p in files]
+        with self.assertRaises(SystemExit):
+            self.initialize()
+        self.assertEqual([p.read_bytes() for p in files], before)
+        (self.state / "current").unlink()
+        (self.state / "current").symlink_to(old)
+        pending.unlink()
+        self.manage("init", vault=str(self.vault), confirm_current_roles=old.name)
+
+    def test_history_unavailable_prevents_both_new_grants(self):
+        cfg = self.family()
+        db = self.manual.parent / "workbench.sqlite3"
+        db.rename(db.with_suffix(".backup"))
+        before = self.config.read_bytes()
+        self.assertFalse(self.expand(cfg, "voice-match-unknown"))
+        with self.assertRaises(SystemExit):
+            self.manage("grant", **(self.args | {"project": "other"}))
+        self.assertEqual(before, self.config.read_bytes())
 
     def test_unverified_legacy_grants_are_never_reconstructed(self):
         historical = self.snapshot.with_name("b" * 40 + ".json")
@@ -230,6 +262,13 @@ class OwnerTest(unittest.TestCase):
             patch.object(review, "codex", return_value=report) as codex,
         ):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            wildcard = dict(pr, number=11, user=dict(id=1, login="operator"))
+            with patch.object(review, "api", return_value=wildcard) as restricted:
+                review.review(cfg, wildcard, cfg["state"] / f"11-{base}-{head}.json", review_lock=lock)
+                codex.assert_not_called()
+                self.assertEqual(restricted.call_count, 1)
+                self.assertEqual(review.data_mode(cfg, wildcard, slug), "reserved")
+                self.assertNotIn(slug, owner.load(self.config)["publish"]["projects"])
             with owner.retention.locked(self.state / "deploy.lock"):
                 review.run_once(cfg, lock)
             self.assertEqual(owner.load(record)["stage"], "awaiting-release")
@@ -288,7 +327,6 @@ class OwnerTest(unittest.TestCase):
         (self.state / "current/evaluations/voice-match-code").mkdir(parents=True)
         db = sqlite3.connect(self.manual.parent / "workbench.sqlite3")
         try:
-            db.execute("CREATE TABLE project_versions(project TEXT)")
             db.execute("INSERT INTO project_versions VALUES ('voice-match-retired')")
             db.commit()
         finally:

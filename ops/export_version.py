@@ -21,6 +21,7 @@ from pathlib import Path
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from ops import retention
 from ops.deploy import healthy
 from ops.publishing import confirmed
 from ops.retention import PACK, RECORD, directory, locked, opened, records, require
@@ -108,6 +109,7 @@ def export(state, project, version):
     require(re.fullmatch("[A-Za-z0-9][A-Za-z0-9_.-]{0,99}", version))
     lock_path = state / "deploy.lock"
     with locked(lock_path) as fd:
+        require(not os.path.lexists(state / "switch-from"))
         config = read_config(state / "deploy.json")
         require(config["publisher"] is True and Path(config["state"]) == state)
         runtime = Path(config["runtime"])
@@ -126,6 +128,8 @@ def export(state, project, version):
         pid, ticks, started = worker(config["unit"], release)
 
         def verify():
+            require(not os.path.lexists(state / "switch-from"))
+            require(project in retention._activated(state, binding.name, active, {}))
             healthy(config["port"], live, seconds=5)
             require(os.path.samestat(os.fstat(fd), lock_path.lstat()) and os.fstat(fd).st_nlink == 1)
             require((state / "current").resolve(strict=True) == release)

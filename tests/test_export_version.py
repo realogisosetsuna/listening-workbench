@@ -165,6 +165,14 @@ class HistoryTests(unittest.TestCase):
                 export(state, "speech", "v1")
             self.assertFalse((state / "exports").exists())
 
+        pending = state / "switch-from"
+        pending.symlink_to(releases / old)
+        denied()
+        pending.unlink()
+        activation = state / "activated" / current.name
+        activation.rename(activation.with_suffix(".backup"))
+        denied()
+        activation.with_suffix(".backup").rename(activation)
         started = proc.return_value
         proc.return_value = ("10", 20, current.lstat().st_ctime_ns - 1)
         denied()  # Same service SHA, on-disk binding newer than worker

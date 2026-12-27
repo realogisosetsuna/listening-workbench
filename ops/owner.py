@@ -109,6 +109,7 @@ def initialize(state, cfg, settings, publish, confirmed=None):
     # Both services are locked. Preserve the original inode so rollback works even
     # on a full disk. The deployment switch is the commit point for both files.
     review, deploy, backup = state / "review.json", state / "deploy.json", state / INIT_BACKUP
+    need(not os.path.lexists(state / "switch-from"), "请先完成中断的部署恢复")
     retry = backup.exists()
     if retry:
         old = load(backup)
@@ -218,13 +219,13 @@ def available(state, cfg, runtime, slug, *, family=False):
         return False
     # Old versions can outlive their release directories and their bindings.
     database = runtime / "workbench.sqlite3"
-    if os.path.lexists(database):
-        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
-            return not db.execute(
-                "SELECT 1 FROM project_versions WHERE project=? OR (? AND instr(project, ?)=1) LIMIT 1",
-                (slug, family, slug + "-"),
-            ).fetchone()
-    return True
+    if not database.is_file() or database.is_symlink():
+        return False
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
+        return not db.execute(
+            "SELECT 1 FROM project_versions WHERE project=? OR (? AND instr(project, ?)=1) LIMIT 1",
+            (slug, family, slug + "-"),
+        ).fetchone()
 
 
 def check_inbox(inbox, uid):
@@ -273,7 +274,7 @@ def expand_family(cfg, uid, slug, base, review_lock):
         current = state / "current"
         if (
             (state / "paused").exists()
-            or (state / "switch-from").is_symlink()
+            or os.path.lexists(state / "switch-from")
             or not (current.is_symlink() and current.resolve(strict=True).name == base)
         ):
             raise BlockingIOError("Waiting for active release")
@@ -373,6 +374,7 @@ def manage(state, args):
             )
         return
     if args.command == "grant":
+        need(not os.path.lexists(state / "switch-from"), "请先完成中断的部署恢复")
         base = cfg["publish"].get("inbox_base")
         if base and not args.custom_inbox:
             need(
