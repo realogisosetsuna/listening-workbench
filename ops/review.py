@@ -103,7 +103,7 @@ def read_patch(repo, number, base, head):
         gate.need(gate.git("rev-parse", "FETCH_HEAD").decode().strip() == base, "Base moved")
         gate.git("update-ref", "refs/heads/main", base)
         project, diff = gate.patch(number, base, head)
-        contract = gate.git("show", base + ":docs/project-api.md").decode("utf-8")
+        contract = gate.review_context(base, project)
     return project, diff, contract
 
 

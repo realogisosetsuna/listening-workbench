@@ -1,5 +1,7 @@
 """Offline tests for the operator-installed review timer."""
 
+from contextlib import chdir, redirect_stdout
+import io
 import json
 import os
 from pathlib import Path
@@ -356,6 +358,19 @@ REAL_CODEX = review.codex
 
 
 class LocalFetchTests(unittest.TestCase):
+    def test_no_partial_host_context_or_arbitrary_project_paths(self):
+        gate = review.gate
+        with patch.object(gate, "git", return_value=b"base contract") as git:
+            self.assertIn("base contract", gate.review_context(BASE, None))
+            git.assert_called_once_with("cat-file", "blob", BASE + ":docs/project-api.md")
+            git.reset_mock()
+            with self.assertRaises(ValueError):
+                gate.review_context(BASE, "../other")
+            git.assert_not_called()
+            git.side_effect = (b"base contract", b"")
+            with self.assertRaisesRegex(ValueError, "Missing review evidence"):
+                gate.review_context(BASE, "demo")
+
     def test_patch_is_data_and_never_checked_out(self):
         with tempfile.TemporaryDirectory() as root:
             d = Path(root)
@@ -379,19 +394,35 @@ class LocalFetchTests(unittest.TestCase):
                 ).strip()
 
             git("init", "--quiet", "--initial-branch=main")
-            (d / "docs").mkdir()
+            for name in review.gate.HOST_FILES:
+                src = d / name
+                src.parent.mkdir(parents=True, exist_ok=True)
+                src.write_text("trusted:" + name)
             (d / "docs/project-api.md").write_text("public interface")
-            git("add", "docs/project-api.md")
+            (d / "static/projects.js").write_text(" " * 25000 + "end of host implementation")
+            demo = d / "evaluations/demo"
+            demo.mkdir(parents=True)
+            (demo / "task.json").write_text('{"renderer":"custom"}')
+            (demo / "page.html").write_text("old markup")
+            (demo / "style.css").write_bytes(b"z" * (review.gate.BASE_PAGE_LIMIT + 1))
+            (demo / "ignore").write_text("unrelated content")
+            other = d / "evaluations/other"
+            other.mkdir()
+            (other / "task.json").write_text("another project")
+            git("add", ".")
             git("commit", "-qm", "base")
             base = git("rev-parse", "HEAD")
             git("switch", "-qc", "topic")
             page = d / "evaluations/demo/page.js"
-            page.parent.mkdir(parents=True)
             page.write_text("throw new Error('must not run')")
             git("add", "evaluations/demo/page.js")
             git("commit", "-qm", "feature")
             head = git("rev-parse", "HEAD")
             git("update-ref", "refs/pull/12/head", head)
+            git("switch", "-q", "main")
+            (d / "docs/project-api.md").write_text("wrong working tree")
+            (d / "static/projects.js").write_text("wrong working tree")
+            git("remote", "add", "origin", d.as_uri())
             actual = review.gate.git
 
             def local(*args):
@@ -401,5 +432,36 @@ class LocalFetchTests(unittest.TestCase):
 
             with patch.object(review.gate, "git", side_effect=local):
                 slug, diff, contract = review.read_patch(REPO, 12, base, head)
-                self.assertEqual((slug, contract), ("demo", "public interface"))
+                self.assertEqual(slug, "demo")
                 self.assertIn("must not run", diff)
+            for lens in review.gate.LENSES:
+                local_prompt = review.gate.review_input(12, base, head, lens, slug, diff, contract)
+                output = io.StringIO()
+                with chdir(d), redirect_stdout(output):
+                    review.gate.prompt(12, base, head, lens)
+                self.assertEqual(output.getvalue(), local_prompt + "\n")
+                for evidence in (
+                    "public interface",
+                    "end of host implementation",
+                    "trusted:core/projects.py",
+                    "trusted:static/sandbox.js",
+                    "trusted:static/frame-bridge.js",
+                    "trusted:core/contract.py",
+                    "trusted:docs/custom-page.md",
+                ):
+                    self.assertIn(evidence, local_prompt)
+                for unrelated in ("unrelated content", "another project", "wrong working tree"):
+                    self.assertNotIn(unrelated, local_prompt)
+                before = json.loads(
+                    next(line for line in local_prompt.splitlines() if line.startswith('{"base_project":'))
+                )
+                self.assertEqual(
+                    before["base_project"],
+                    {
+                        "evaluations/demo/task.json": '{"renderer":"custom"}',
+                        "evaluations/demo/page.html": "old markup",
+                    },
+                )
+                self.assertEqual(before["omitted_base_files"], ["evaluations/demo/style.css"])
+                self.assertEqual(json.loads(local_prompt.splitlines()[-1]), {"patch": diff})
+            self.assertFalse(page.exists())
