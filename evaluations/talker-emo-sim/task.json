@@ -1,0 +1,20 @@
+{
+  "title": "语音听测 · 音色相似度",
+  "description": "建议先完成初听卷。戴耳机完整听完评测音频和参考音，可反复对照。只判断说话人音色，尽量忽略内容、情绪和音量差异。每 30 题建议休息一次。",
+  "renderer": "standard",
+  "shuffle": true,
+  "steps": [
+    {
+      "listen": ["target", "reference"],
+      "fields": [
+        {
+          "id": "similarity",
+          "kind": "scale",
+          "label": "评测音频和参考音听起来像同一个人吗？1 完全不像，2 不太像，3 难以判断，4 比较像，5 非常像。",
+          "min": 1,
+          "max": 5
+        }
+      ]
+    }
+  ]
+}
