@@ -62,10 +62,11 @@
 
 GitHub 可要求首次贡献者的测试先获批准。保留仓库原有的 Fork 保护设置。[节点程序](../ops/)中的 `fork_ci.py`在授权单项目的差异范围和两份本地报告均已核实、自动合并已开且审批仍有效时，才检查该测试。自助项目还要等本次基准主线已经上线。
 
-1. 只认作者本人的公开 Fork。核对原仓库、Fork 和分支、PR 作者、事件发起人及执行人，核对 `pull_request` 事件、`main` 目标、完整 HEAD 和 `CI PR-<编号> <base>..<head>`。
-2. 只认同一 HEAD 唯一的 `ci.yml` 首次运行。复核活动工作流 ID、路径、主线文件的 Git blob 和待批准状态。若 GitHub 的 Fork 关联列表为空，仍须满足固定工作流根据事件生成的完整运行名和所有身份检查。列表不为空时还须唯一且正确关联本 PR。
-3. 重新读取运行和 PR，确认仍一致后，只向这个运行编号调用 [GitHub Fork 工作流审批接口](https://docs.github.com/en/rest/actions/workflow-runs#approve-a-workflow-run-for-a-fork-pull-request)。节点身份须有 Actions 写权限。成功后记录 `fork_ci` 运行编号，下轮等待真正的 CI 成功。审批本身不能使测试通过或授权合并。
-4. 共享 Fork、其他人代推、重复运行、工作流改变或证据不足时不会自动批准。由维护者核查具体运行，必要时请作者用本人 Fork 提交修订。升级 `ci.yml` 时，要独立审核运行权限、托管环境、代码来源和无业务密钥的边界，再更新 `ops/fork_ci.py` 中的 `BLOB`、运行对应测试并同步受信安装副本。
+1. 只认作者本人的公开 Fork。核对原仓库、Fork 和分支、PR 作者、事件发起人及执行人，核对 `pull_request` 事件、`main` 目标和完整 HEAD。只接受同一 HEAD 唯一的 `ci.yml` 首次运行。
+2. 首次运行处于 `completed / action_required` 时，GitHub 可能暂时显示 PR 标题。此时可以识别与本次 PR 一致的普通标题，但标题不能证明来源。若运行列出的关联非空，必须唯一且匹配。若关联为空，程序按 Fork 所有者和来源分支查询原仓库所有状态的 PR，必须只找到当前这一条。请为每个新 PR 使用独立分支。
+3. 无论显示哪种标题，都要核实 [GitHub 测试合并提交](https://docs.github.com/en/rest/pulls/pulls#get-a-pull-request)的两个父提交依次为审核时的主线和投稿提交，并且文件树与运行的 HEAD 完全一致。运行不能早于 PR 或测试合并提交。主线必须仍然一致。程序核对工作流 ID、路径、启用状态、主线和预合并版本中固定的 CI 文件内容。若 GitHub 正在计算可合并性，留待下一轮。
+4. 重新读取运行和 PR，确认提交、预合并结果、身份和待批状态仍一致后，仅向该运行编号调用 [GitHub Fork 工作流审批接口](https://docs.github.com/en/rest/actions/workflow-runs#approve-a-workflow-run-for-a-fork-pull-request)。节点身份须有 Actions 写权限。成功后记录 `fork_ci` 运行编号。**这里只允许测试开始。** 测试结果验收仍要求工作流根据事件生成的完整 `CI PR-<编号> <base>..<head>`、成功结论及其他全部合并条件。普通 PR 标题不能用来验收测试。
+5. 共享 Fork、其他人代推、重复运行、关联不确定、工作流变动或证据不足时停止自动批准。维护者可核对运行详情，必要时请作者用本人 Fork 的新分支提交修订。升级 `ci.yml` 时，要独立审核运行权限、托管环境、代码来源和无业务密钥的边界，再更新 `ops/fork_ci.py` 中的 `BLOB`、运行对应测试并同步受信安装副本。
 
 GitHub 接口只接受运行编号，最后一次读取和批准之间没有锁定分支的原子操作。即使分支随后更新，原运行也不能为新提交放行，数据登记和最终合并还会分别核对完整提交对。
 

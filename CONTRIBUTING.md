@@ -185,6 +185,22 @@ read -r -p '站长私下提供的服务账号名 ' SERVICE_USER
 
 收到修改意见后，向同一个分支提交修复。若主线上有新提交，先在项目分支运行 `git fetch upstream` 和 `git merge upstream/main`，解决冲突、复测并推送。**每次推送改变了提交号，都要重新运行第 6 节的登记命令**，沿用原 PR 编号。若题单还没准备好，保留草稿即可。
 
+### 草稿显示 Action required 怎么办
+
+首次从个人 Fork 发起 PR 时，GitHub 有时会先显示 `Action required` 或 `Awaiting approval`。草稿阶段节点会跳过自动审核。无需关闭 PR 或反复点 Re-run。确认分支跟上 `main`、登记文件对应最新提交后，点 **Ready for review**。两份审查通过后节点才会核对并批准测试。若最新提交在双审通过后的后续轮询仍未获批准，把 PR 链接和 Actions 运行链接发给维护者，不要发数据路径或访问码。
+
+同时开发多个项目时，每个 PR 用一个独立来源分支。建议先让一份进入审查，其他保持草稿。等前一份上线后，切到下一份分支，确保工作区干净，再执行以下命令。这里 `upstream` 指原仓库，`origin` 指自己的 Fork。
+
+```bash
+git fetch upstream
+git merge upstream/main
+# 如有冲突，先解决并完成合并。复测通过后再推送。
+git push origin HEAD
+git rev-parse HEAD
+```
+
+提交号变了就按上面的“每次登记”重新运行命令，沿用该 PR 的编号、项目和首次发布版本。材料没有变化时可以复用原目录。新提交登记成功后再转为可审查。先前提交上的黄色提示不能代表新提交的状态。
+
 ## 7. 确认审查、发布和正式访问
 
 | 看到的进度 | 系统正在做什么 | 你需要做什么 |
