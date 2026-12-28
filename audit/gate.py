@@ -33,7 +33,7 @@ HOST_FILES = (
     "core/private_steps.py",
     "core/projects.py",
 )
-BASE_PAGE_LIMIT = 96_000
+BASE_PAGE_LIMIT = 160_000
 
 
 def need(condition, message):

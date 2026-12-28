@@ -372,6 +372,12 @@ class LocalFetchTests(unittest.TestCase):
                 gate.review_context(BASE, "demo")
 
     def test_patch_is_data_and_never_checked_out(self):
+        self.check_materials("page.js", "throw new Error('must not run')")
+
+    def test_task_only_update_includes_existing_large_script(self):
+        self.check_materials("task.json", '{"renderer":"custom","field":"rating","label":"must not run"}')
+
+    def check_materials(self, file, candidate):
         with tempfile.TemporaryDirectory() as root:
             d = Path(root)
 
@@ -403,6 +409,9 @@ class LocalFetchTests(unittest.TestCase):
             demo = d / "evaluations/demo"
             demo.mkdir(parents=True)
             (demo / "task.json").write_text('{"renderer":"custom"}')
+            script = " " * 100_000 + "workbench.saveDraft({score: 1})"
+            if file == "task.json":
+                (demo / "page.js").write_text(script)
             (demo / "page.html").write_text("old markup")
             (demo / "style.css").write_bytes(b"z" * (review.gate.BASE_PAGE_LIMIT + 1))
             (demo / "ignore").write_text("unrelated content")
@@ -413,9 +422,9 @@ class LocalFetchTests(unittest.TestCase):
             git("commit", "-qm", "base")
             base = git("rev-parse", "HEAD")
             git("switch", "-qc", "topic")
-            page = d / "evaluations/demo/page.js"
-            page.write_text("throw new Error('must not run')")
-            git("add", "evaluations/demo/page.js")
+            page = demo / file
+            page.write_text(candidate)
+            git("add", f"evaluations/demo/{file}")
             git("commit", "-qm", "feature")
             head = git("rev-parse", "HEAD")
             git("update-ref", "refs/pull/12/head", head)
@@ -459,9 +468,13 @@ class LocalFetchTests(unittest.TestCase):
                     before["base_project"],
                     {
                         "evaluations/demo/task.json": '{"renderer":"custom"}',
+                        **({"evaluations/demo/page.js": script} if file == "task.json" else {}),
                         "evaluations/demo/page.html": "old markup",
                     },
                 )
                 self.assertEqual(before["omitted_base_files"], ["evaluations/demo/style.css"])
                 self.assertEqual(json.loads(local_prompt.splitlines()[-1]), {"patch": diff})
-            self.assertFalse(page.exists())
+            if file == "task.json":
+                self.assertEqual(page.read_text(), '{"renderer":"custom"}')
+            else:
+                self.assertFalse(page.exists())
