@@ -6,6 +6,23 @@ from server import create_app
 
 
 class Demo(unittest.TestCase):
+    def test_dialect_project_grant_does_not_reopen_legacy_tasks(self):
+        with tempfile.TemporaryDirectory() as temp:
+            codes = setup_demo(temp, only="dialect-tianjin")
+            app = create_app(temp, allowed_audio_roots=[temp])
+            for role, code in codes.items():
+                c = app.test_client()
+                c.post("/api/login", json={"reviewer": "demo", "passcode": code})
+                self.assertEqual(
+                    [p["id"] for p in c.get("/api/projects").json["projects"]], ["dialect-tianjin"]
+                )
+                tasks = c.get("/api/tasks").json["tasks"]
+                self.assertEqual(sum(t["region"] == "emotion" for t in tasks), 2)
+                self.assertEqual(any(t["id"] == "dialect-demo" for t in tasks), role == "developer")
+                expected = 200 if role == "developer" else 403
+                self.assertEqual(c.get("/api/tasks/dialect-demo").status_code, expected)
+                self.assertEqual(c.get("/api/tasks/dialect-demo/items").status_code, expected)
+
     def test_every_module_is_reachable_and_framing_limited(self):
         with tempfile.TemporaryDirectory() as temp:
             codes = setup_demo(temp)

@@ -122,7 +122,15 @@ def setup_demo(root, *, only=None, data=None):
         dict(
             version=1,
             session_secret=secrets.token_hex(32),
-            codes=[dict(id=r, role=r, regions=["tianjin", "emotion"], passcode=codes[r]) for r in ROLES],
+            codes=[
+                dict(
+                    id=r,
+                    role=r,
+                    regions=["tianjin", "emotion"] if r == "developer" else ["emotion"],
+                    passcode=codes[r],
+                )
+                for r in ROLES
+            ],
         ),
     )
     folder = root / "signals"

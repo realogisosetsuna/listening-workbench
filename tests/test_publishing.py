@@ -470,6 +470,50 @@ class PublishingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             publishing.prepare(self.cfg, record, self.fetch)
 
+    def test_owner_listener_grant_is_pinned_to_one_served_receipt_and_role(self):
+        receipt = self.merge(self.request())
+        current = self.git("rev-parse", "HEAD")
+        original = self.compose()
+        self.snapshot(current, original)
+        path = Path(self.settings["runtime"]) / "credentials.json"
+        creds = publishing.load(path)
+        creds["codes"].append(dict(id="preview", role="listener"))
+        write(path, creds)
+        grant = dict(receipt=receipt.name, code="preview")
+        policy = self.cfg["publish"]
+        policy["listener_grants"] = {"first": grant, "manual": grant}
+
+        def view():
+            write(self.state / "review.json", self.cfg)
+            return publishing.restricted(self.settings, original)
+
+        self.assertEqual(view(), original)
+        self.activate(receipt)
+        self.mark_served(current)
+        access = view()
+        self.assertEqual(access["manual"], original["manual"])
+        self.assertTrue(access["first"]["listener_visible"])
+        self.assertEqual(access["first"]["codes"], ["dev", "rate", "preview"])
+        self.assertEqual(
+            access["first"]["roles"], dict(dev="developer", rate="annotator", preview="listener")
+        )
+        self.assertEqual(original, publishing.load(self.snapshots / (current + ".json")))
+        with patch.dict(grant, receipt="other.json"):
+            self.assertEqual(view(), original)
+        with patch.dict(policy["projects"]["first"], codes=["dev"], roles={"dev": "developer"}):
+            self.assertEqual(view()["first"]["codes"], ["dev"])
+        for role in ["annotator", "developer"]:
+            creds["codes"][-1]["role"] = role
+            write(path, creds)
+            self.assertEqual(view(), original)
+        creds["codes"].pop()
+        write(path, creds)
+        self.assertEqual(view(), original)
+        creds["codes"].append(dict(id="preview", role="listener"))
+        write(path, creds)
+        del policy["listener_grants"]
+        self.assertEqual(view(), original)
+
     def test_roles_are_pinned_and_rollback_cannot_widen_access(self):
         runtime = Path(self.settings["runtime"])
         creds = runtime / "credentials.json"
