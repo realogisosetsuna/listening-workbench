@@ -42,13 +42,15 @@ def hall_checks(page, role):
         expect(projects).to_have_attribute("data-project", f"dialect-{slug}")
     select("projects")
     expect(page.locator('[data-project="single"]')).to_be_visible()
-    expect(page.locator('[data-project^="dialect-"]')).to_have_count(0)
+    for slug in dialects.values():
+        expect(page.locator(f'[data-project="dialect-{slug}"]')).to_have_count(0)
     select("emotion")
     expect(cards).to_have_count(2)
     expect(projects).to_have_count(0)
     select("")
     expect(cards).to_have_count(total)
-    expect(page.locator('[data-project^="dialect-"]')).to_have_count(3)
+    for slug in dialects.values():
+        expect(page.locator(f'[data-project="dialect-{slug}"]')).to_have_count(1)
     page.fill("#task-search", "上海话")
     expect(page.locator('[data-project="dialect-shanghai"]')).to_be_visible()
     expect(page.locator('[data-project="dialect-tianjin"]')).to_have_count(0)
