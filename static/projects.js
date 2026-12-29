@@ -22,6 +22,14 @@ window.createProjects = function ({
   const itemPath = (row) => path(row.project) + '/items/' + row.view.number;
   const link = (project) =>
     location.origin + location.pathname + '#project=' + encodeURIComponent(project.id);
+  // Categories only organize projects already granted by /api/projects.
+  const dialectRegions = new Map([
+    ['dialect-tianjin', 'tianjin'],
+    ['dialect-shanghai', 'shanghai'],
+    ['dialect-chuanyu', 'southwest'],
+  ]);
+  const category = (p) => dialectRegions.get(p.id) || 'projects';
+  const categories = () => new Set(entries.map(category));
   const available = () => entries.length > 0;
   let entries = [],
     current = null,
@@ -52,15 +60,18 @@ window.createProjects = function ({
   }
 
   function cards(query, grid) {
-    const visible = entries.filter((p) =>
-      (p.title + ' ' + (p.description || '')).toLowerCase().includes(query)
+    const visible = entries.filter(
+      (p) =>
+        (!state.region || category(p) === state.region) &&
+        (p.title + ' ' + (p.description || '')).toLowerCase().includes(query)
     );
     for (const p of visible) {
       const card = el('article', null, 'task-card project-card');
       card.dataset.project = p.id;
       const header = el('div', null, 'task-card-head');
       const done = writable() && p.reviewed === p.count;
-      header.append(el('span', '听测实验', 'eyebrow'), el('span', done ? '已完成' : '已发布', 'tag active'));
+      const labelText = category(p) === 'projects' ? '听测实验' : '方言盲测';
+      header.append(el('span', labelText, 'eyebrow'), el('span', done ? '已完成' : '已发布', 'tag active'));
       card.append(
         header,
         el('h2', p.title),
@@ -1154,5 +1165,5 @@ window.createProjects = function ({
       event.returnValue = '';
     }
   });
-  return { refresh, available, cards, dialectList, open, close, invalidate, beforeLeave, pause };
+  return { refresh, available, categories, cards, dialectList, open, close, invalidate, beforeLeave, pause };
 };

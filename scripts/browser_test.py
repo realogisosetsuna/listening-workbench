@@ -25,6 +25,38 @@ def play_all(page, count):
         expect(page.locator("#project-heard")).to_have_text(f"已听 {i + 1} / {count}")
 
 
+def hall_checks(page, role):
+    cards = page.locator("#task-grid .task-card")
+    projects = page.locator("#task-grid [data-project]")
+    total = cards.count()
+    dialects = {"tianjin": "tianjin", "shanghai": "shanghai", "southwest": "chuanyu"}
+
+    def select(region):
+        page.locator(f'.region-tabs [data-region="{region}"]').click()
+        expect(page.locator(f'.region-tabs [data-region="{region}"]')).to_have_class("active")
+
+    for region, slug in dialects.items():
+        select(region)
+        expect(cards).to_have_count(2 if role == "developer" and region == "tianjin" else 1)
+        expect(projects).to_have_count(1)
+        expect(projects).to_have_attribute("data-project", f"dialect-{slug}")
+    select("projects")
+    expect(page.locator('[data-project="single"]')).to_be_visible()
+    for slug in dialects.values():
+        expect(page.locator(f'[data-project="dialect-{slug}"]')).to_have_count(0)
+    select("emotion")
+    expect(cards).to_have_count(2)
+    expect(projects).to_have_count(0)
+    select("")
+    expect(cards).to_have_count(total)
+    for slug in dialects.values():
+        expect(page.locator(f'[data-project="dialect-{slug}"]')).to_have_count(1)
+    page.fill("#task-search", "上海话")
+    expect(page.locator('[data-project="dialect-shanghai"]')).to_be_visible()
+    expect(page.locator('[data-project="dialect-tianjin"]')).to_have_count(0)
+    page.fill("#task-search", "")
+
+
 def dialect_checks(page, base):
     """Use visible controls in a synthetic session, including reload and a skipped clip."""
     page.goto(f"{base}/?test=dialect#study=dialect")
@@ -171,6 +203,11 @@ def checks(browser, base, codes):
         page.click("#login-button")
         expect(page.locator('[data-project="single"]')).to_be_visible()
 
+        hall_checks(page, role)
+
+    login("developer")
+    page.click("#logout")
+    expect(page.locator("#login-button")).to_be_visible()
     login("annotator")
     page.locator('[data-project="single"] button.primary').click()
     expect(page.locator("#project-next")).to_be_disabled()

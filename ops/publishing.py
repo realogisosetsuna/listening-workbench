@@ -135,7 +135,7 @@ def confirmed(record):
 
 
 def restricted(settings, snapshot, *, activating=False, release=None):
-    """Only the manual audience is a live ceiling. Paths and versions come from the release."""
+    """Derive live access without modifying the release or its approved publication record."""
     if not configured(settings):
         check(not any({"receipt", "roles", "expected_fingerprint"} & s.keys() for s in snapshot.values()))
         if not snapshot:
@@ -210,6 +210,23 @@ def restricted(settings, snapshot, *, activating=False, release=None):
                 active["listener_visible"] = spec["listener_visible"] and rule.get("listener_visible", False)
             if "roles" in spec:
                 active["roles"] = {k: live[k] for k in ids}
+            # A site owner can add one read-only listener to an already served
+            # publication. Never inherit the grant across revisions or families.
+            grant = policy.get("listener_grants", {}).get(slug)
+            if (
+                slug in projects
+                and grant
+                and grant["receipt"] == spec["receipt"]
+                and not spec["listener_visible"]
+                and not rule["listener_visible"]
+                and active["roles"] == frozen == ceiling
+                and grant["code"] not in frozen
+                and live.get(grant["code"]) == "listener"
+                and activated(cfg, slug, spec)
+            ):
+                active["codes"].append(grant["code"])
+                active["roles"][grant["code"]] = "listener"
+                active["listener_visible"] = True
             effective[slug] = active
     return effective
 

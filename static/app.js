@@ -350,9 +350,6 @@
       $('hall-description').textContent = isListener()
         ? '选择任务试听音频。本次访问不会提交答案。'
         : '选择一项实验，按提示试听并作答。草稿会自动保存。';
-    document
-      .querySelectorAll('.region-tabs [data-region]')
-      .forEach((b) => (b.hidden = !!b.dataset.region && !state.session.regions.includes(b.dataset.region)));
     $('login-screen').hidden = true;
     $('app').hidden = false;
     $('login-error').textContent = '';
@@ -440,8 +437,12 @@
       notice('');
       await projects.refresh();
     }
-    $('project-tab').hidden = !projects.available();
-    if (!projects.available() && state.region === 'projects') state.region = '';
+    const categories = projects.categories();
+    for (const region of state.session.regions) categories.add(region);
+    document
+      .querySelectorAll('.region-tabs [data-region]')
+      .forEach((b) => (b.hidden = !!b.dataset.region && !categories.has(b.dataset.region)));
+    if (!categories.has(state.region)) state.region = '';
     retireTimerContext('已离开题目');
     if (!preserveHash) history.replaceState(null, '', location.pathname + location.search);
     pausePlayers();
@@ -460,7 +461,7 @@
     const generation = state.generation,
       seq = ++listRequest;
     const data =
-      state.region === 'projects' || !state.session.regions.length
+      !state.session.regions.length || (state.region && !state.session.regions.includes(state.region))
         ? { tasks: [] }
         : await api('/api/tasks' + (state.region ? '?region=' + encodeURIComponent(state.region) : ''));
     if (generation !== state.generation || seq !== listRequest) return;
@@ -481,14 +482,14 @@
   function renderTasks() {
     const dialectRegions = state.session.regions.filter((region) => region !== 'emotion');
     $('create-task').hidden =
-      !dev() || !dialectRegions.length || ['emotion', 'projects'].includes(state.region);
+      !dev() || !dialectRegions.length || (state.region && !dialectRegions.includes(state.region));
     document.querySelectorAll('[data-region]').forEach((b) => {
       if (b.tagName === 'BUTTON') b.classList.toggle('active', b.dataset.region === state.region);
     });
     const q = $('task-search').value.trim().toLowerCase(),
       tasks = state.tasks.filter((t) => !q || `${t.title} ${t.description || ''}`.toLowerCase().includes(q));
     clear($('task-grid'));
-    const projectCount = !state.region || state.region === 'projects' ? projects.cards(q, $('task-grid')) : 0;
+    const projectCount = projects.cards(q, $('task-grid'));
     $('hall-count').textContent = `${tasks.length + projectCount} 项${isListener() ? '开放' : ''}任务`;
     $('hall-empty').hidden = tasks.length + projectCount > 0;
     for (const t of tasks) {
